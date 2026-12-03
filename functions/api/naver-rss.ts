@@ -72,6 +72,7 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
       const blogNoMatch =
         html.match(/"blogNo"\s*:\s*"?(\d{4,15})"?/) ||
         html.match(/blogNo\s*=\s*['"]?(\d{4,15})['"]?/) ||
+        html.match(/gsBlogNo\s*=\s*['"]?(\d{4,15})['"]?/) ||
         html.match(/blogNo=(\d{4,15})/);
       if (blogNoMatch) blogNo = blogNoMatch[1];
 

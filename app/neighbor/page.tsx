@@ -3355,13 +3355,13 @@ export default function NeighborAnalyticsPage() {
                   <div className="flex items-start gap-2">
                     <span className="w-4 h-4 rounded-full bg-amber-600 text-white font-black flex items-center justify-center shrink-0 text-[10px] mt-0.5">3</span>
                     <div>
-                      <strong>새 폴더 크롬에 다시 등록:</strong> <code className="bg-amber-100 text-amber-900 px-1 py-0.5 rounded font-mono font-bold">chrome://extensions</code>에서 <strong>[개발자 모드 ON]</strong> 확인 후, <strong>[압축해제된 확장 프로그램을 로드합니다]</strong> 클릭 ➔ 방금 푼 <strong>새 폴더</strong> 선택 (카드에 버전 <span className="bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-black">2.0.0</span> 표시 확인!)
+                      <strong>새 폴더 크롬에 다시 등록:</strong> <code className="bg-amber-100 text-amber-900 px-1 py-0.5 rounded font-mono font-bold">chrome://extensions</code>에서 <strong>[개발자 모드 ON]</strong> 확인 후, <strong>[압축해제된 확장 프로그램을 로드합니다]</strong> 클릭 ➔ 방금 푼 <strong>새 폴더</strong> 선택 (카드에 버전 <span className="bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-black">2.1.0</span> 표시 확인!)
                     </div>
                   </div>
                   <div className="flex items-start gap-2">
                     <span className="w-4 h-4 rounded-full bg-amber-600 text-white font-black flex items-center justify-center shrink-0 text-[10px] mt-0.5">4</span>
                     <div>
-                      <strong>네이버 블로그 창 새로고침 (F5):</strong> 이미 열어두신 네이버 [내가 추가한 이웃] 화면에서 키보드 <strong>F5(새로고침)</strong>를 1번 누르시면 우측 하단에 <strong>✨ Gifty v2</strong> 버튼이 바로 뜹니다!
+                      <strong>네이버 블로그 창 새로고침 (F5):</strong> 이미 열어두신 네이버 [내가 추가한 이웃] 화면에서 키보드 <strong>F5(새로고침)</strong>를 1번 누르시면 이웃 목록 표 바로 위에 <strong>✨ Gifty 이웃 안심 정리 v2.1</strong> 버튼이 바로 뜹니다!
                     </div>
                   </div>
                 </div>
