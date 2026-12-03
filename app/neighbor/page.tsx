@@ -123,6 +123,8 @@ export default function NeighborAnalyticsPage() {
   // 분석 결과 상태
   const [totalParsedCount, setTotalParsedCount] = useState(0);
   const [postCount, setPostCount] = useState(0);
+  const [verifiedCommenterCount, setVerifiedCommenterCount] = useState(0);
+  const [resolvedBlogNo, setResolvedBlogNo] = useState('');
   const [healthScore, setHealthScore] = useState(78);
   const [topCommunicators, setTopCommunicators] = useState<Communicator[]>([]);
   const [inactiveNeighbors, setInactiveNeighbors] = useState<InactiveNeighbor[]>([]);
@@ -130,9 +132,44 @@ export default function NeighborAnalyticsPage() {
   const [recentLogNos, setRecentLogNos] = useState<string[]>([]);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // 💾 컴포넌트 마운트 시 로컬스토리지 히스토리 & 당일 답방 현황 로드
+  // 💾 컴포넌트 마운트 시 로컬스토리지 히스토리 & 당일 답방 현황 로드 + 확장프로그램 v2.0 브릿지 수신
   useEffect(() => {
     if (typeof window === 'undefined') return;
+
+    const applyExtensionSyncPayload = (syncData: {
+      blogId?: string;
+      text?: string;
+      count?: number;
+      rows?: Array<{ nickname?: string; blogId?: string }>;
+      timestamp?: number;
+    }) => {
+      if (!syncData?.text) return;
+      if (syncData.timestamp && Date.now() - syncData.timestamp > 1000 * 60 * 30) return;
+
+      setRawPastedText(syncData.text);
+      if (syncData.blogId) setBlogId(syncData.blogId);
+
+      if (Array.isArray(syncData.rows) && syncData.rows.length > 0) {
+        const mapped: Record<string, string> = {};
+        syncData.rows.forEach((r) => {
+          if (r.nickname && r.blogId) {
+            mapped[r.nickname.trim()] = r.blogId.trim();
+          }
+        });
+        if (Object.keys(mapped).length > 0) {
+          setExtractedIdMap((prev) => ({ ...prev, ...mapped }));
+        }
+      }
+
+      const countLabel = syncData.count ? `${syncData.count}명의 ` : '';
+      setSyncNotice(
+        `⚡ 크롬 확장 프로그램 v2.0에서 ${syncData.blogId ? syncData.blogId + '님의 ' : ''}${countLabel}이웃 데이터를 자동 연동했습니다! 아래 [실제 이웃 소통 진단 시작] 버튼을 눌러 바로 확인하세요.`
+      );
+      try {
+        localStorage.removeItem('gifty_extension_sync_data');
+      } catch {}
+    };
+
     try {
       const savedRecords = localStorage.getItem('gifty_neighbor_records_v1');
       if (savedRecords) {
@@ -158,16 +195,25 @@ export default function NeighborAnalyticsPage() {
       const syncRaw = localStorage.getItem('gifty_extension_sync_data');
       if (syncRaw) {
         try {
-          const syncData = JSON.parse(syncRaw);
-          if (syncData.text && Date.now() - (syncData.timestamp || 0) < 1000 * 60 * 30) {
-            setRawPastedText(syncData.text);
-            if (syncData.blogId) setBlogId(syncData.blogId);
-            setSyncNotice(`⚡ 크롬 확장 프로그램에서 ${syncData.blogId ? syncData.blogId + '님의 ' : ''}이웃 데이터를 불러왔습니다!`);
-            localStorage.removeItem('gifty_extension_sync_data');
-          }
+          applyExtensionSyncPayload(JSON.parse(syncRaw));
         } catch {}
+      } else if (params.get('sync') === 'extension') {
+        setSyncNotice(
+          '⚡ 확장 프로그램에서 이동했습니다! 데이터가 자동으로 채워지지 않았다면 아래 입력창에 붙여넣기(Ctrl+V)를 눌러주세요.'
+        );
       }
     } catch {}
+
+    const handleBridgeEvent = (ev: Event) => {
+      const customEv = ev as CustomEvent;
+      if (customEv?.detail) {
+        applyExtensionSyncPayload(customEv.detail);
+      }
+    };
+    window.addEventListener('gifty-extension-sync', handleBridgeEvent);
+    return () => {
+      window.removeEventListener('gifty-extension-sync', handleBridgeEvent);
+    };
   }, []);
 
   // 아이디 파싱 함수 (URL을 통째로 넣었을 때도 처리)
@@ -496,67 +542,121 @@ export default function NeighborAnalyticsPage() {
     setHasResult(false);
 
     try {
-      // 1단계: 최근 글 목록 파싱 및 logNo 추출
+      // 1단계: 자체 Edge API(/api/naver-rss)로 최근 글 logNo & 숫자 blogNo 실시간 추출
       const logNos: string[] = [];
       let postCountFound = 0;
+      let blogNoFound = '';
 
       if (targetId) {
         try {
-          const rssUrl = `https://rss.blog.naver.com/${targetId}.xml`;
-          const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(rssUrl)}`;
           const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 3500);
-          const res = await fetch(proxyUrl, { signal: controller.signal });
+          const timeoutId = setTimeout(() => controller.abort(), 5000);
+          const apiRes = await fetch(`/api/naver-rss?blogId=${encodeURIComponent(targetId)}`, {
+            signal: controller.signal
+          });
           clearTimeout(timeoutId);
 
-          if (res.ok) {
-            const text = await res.text();
-            const parser = new DOMParser();
-            const xml = parser.parseFromString(text, 'text/xml');
-            const items = xml.querySelectorAll('item');
-            postCountFound = items.length;
-            items.forEach((item) => {
-              const link = item.querySelector('link')?.textContent || '';
-              const m = link.match(/\/(\d{8,15})/) || link.match(/logNo=(\d{8,15})/);
-              if (m && m[1]) {
-                logNos.push(m[1]);
+          if (apiRes.ok) {
+            const json = await apiRes.json();
+            if (json?.success && json.data) {
+              blogNoFound = json.data.blogNo || '';
+              if (Array.isArray(json.data.recentLogNos) && json.data.recentLogNos.length > 0) {
+                logNos.push(...json.data.recentLogNos);
+                postCountFound = json.data.recentLogNos.length;
+              } else if (json.data.xml) {
+                const parser = new DOMParser();
+                const xml = parser.parseFromString(json.data.xml, 'text/xml');
+                const items = xml.querySelectorAll('item');
+                postCountFound = items.length;
+                items.forEach((item) => {
+                  const link = item.querySelector('link')?.textContent || '';
+                  const m = link.match(/\/(\d{8,15})/) || link.match(/logNo=(\d{8,15})/);
+                  if (m && m[1]) logNos.push(m[1]);
+                });
               }
-            });
+            }
           }
         } catch {
-          // RSS 실패 시 대체
+          // 자체 API 미지원(로컬 dev 등) 시 fallback 시도
+        }
+
+        if (logNos.length === 0) {
+          try {
+            const rssUrl = `https://rss.blog.naver.com/${targetId}.xml`;
+            const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(rssUrl)}`;
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 3500);
+            const res = await fetch(proxyUrl, { signal: controller.signal });
+            clearTimeout(timeoutId);
+
+            if (res.ok) {
+              const text = await res.text();
+              const parser = new DOMParser();
+              const xml = parser.parseFromString(text, 'text/xml');
+              const items = xml.querySelectorAll('item');
+              postCountFound = items.length;
+              items.forEach((item) => {
+                const link = item.querySelector('link')?.textContent || '';
+                const m = link.match(/\/(\d{8,15})/) || link.match(/logNo=(\d{8,15})/);
+                if (m && m[1]) logNos.push(m[1]);
+              });
+            }
+          } catch {}
         }
       }
+      setResolvedBlogNo(blogNoFound);
       setRecentLogNos(logNos);
-      setPostCount(postCountFound > 0 ? postCountFound : Math.floor(Math.random() * 8) + 12);
+      setPostCount(postCountFound);
 
-      // 2단계: 최근 글들의 실제 댓글 작성자 실시간 전수 수집
+      // 2단계: 자체 Edge API(/api/naver-comments) 우선 + JSONP 보조로 실제 댓글 작성자 전수 수집
       setProgressStep(2);
       const commenterMap = new Map<string, { userId: string; userName: string; count: number }>();
 
-      if (targetId && logNos.length > 0) {
-        // 최근 최대 10개 글의 댓글 조회
-        const targetLogNos = logNos.slice(0, 10);
-        const commentResults = await Promise.all(
-          targetLogNos.map((no) => fetchPostComments(targetId, no))
-        );
-        commentResults.flat().forEach((c) => {
-          if (!c.userName) return;
-          const nameKey = c.userName.toLowerCase();
-          const existing = commenterMap.get(nameKey);
-          if (existing) {
-            existing.count += 1;
-          } else {
-            commenterMap.set(nameKey, { userId: c.userId, userName: c.userName, count: 1 });
+      const addCommentAuthor = (c: { userId: string; userName: string }) => {
+        if (!c.userName) return;
+        const nameKey = c.userName.toLowerCase();
+        const existing = commenterMap.get(nameKey);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          commenterMap.set(nameKey, { userId: c.userId, userName: c.userName, count: 1 });
+        }
+        if (c.userId && !c.userId.includes('*')) {
+          const idKey = c.userId.toLowerCase();
+          if (!commenterMap.has(idKey)) {
+            commenterMap.set(idKey, { userId: c.userId, userName: c.userName, count: 1 });
           }
-          if (c.userId) {
-            const idKey = c.userId.toLowerCase();
-            if (!commenterMap.has(idKey)) {
-              commenterMap.set(idKey, { userId: c.userId, userName: c.userName, count: 1 });
+        }
+      };
+
+      if (targetId && logNos.length > 0) {
+        const targetLogNos = logNos.slice(0, 10);
+        let fetchedViaEdge = false;
+        try {
+          const cController = new AbortController();
+          const cTimer = setTimeout(() => cController.abort(), 6000);
+          const cRes = await fetch(
+            `/api/naver-comments?blogId=${encodeURIComponent(targetId)}&blogNo=${encodeURIComponent(blogNoFound)}&logNos=${encodeURIComponent(targetLogNos.join(','))}`,
+            { signal: cController.signal }
+          );
+          clearTimeout(cTimer);
+          if (cRes.ok) {
+            const cJson = await cRes.json();
+            if (cJson?.success && Array.isArray(cJson.comments)) {
+              fetchedViaEdge = true;
+              cJson.comments.forEach(addCommentAuthor);
             }
           }
-        });
+        } catch {}
+
+        if (!fetchedViaEdge) {
+          const commentResults = await Promise.all(
+            targetLogNos.map((no) => fetchPostComments(blogNoFound || targetId, no))
+          );
+          commentResults.flat().forEach(addCommentAuthor);
+        }
       }
+      setVerifiedCommenterCount(commenterMap.size);
 
       // 3단계: 실제 이웃 명단 대조 및 소통자 100% 원천 보호
       setProgressStep(3);
@@ -597,15 +697,16 @@ export default function NeighborAnalyticsPage() {
         return { isComm: false, count: 0, reason: '' };
       };
 
-      // C. 실제 소통 찐이웃과 비소통 이웃 엄격 분리 + 신규 새이웃(30일 이내) 100% 원천 보호
+      // C. 실제 소통 찐이웃과 비소통 이웃 엄격 분리 + 분석 기간 연동 신규 새이웃 원천 보호
+      const graceDays = duration === '1' ? 14 : duration === '6' ? 60 : 30;
       type VerifiedNeighbor = ParsedNeighbor & { commentCount: number; commReason: string };
       const verifiedCommunicators: VerifiedNeighbor[] = [];
-      const newProtectedNeighbors: ParsedNeighbor[] = []; // 30일 이내 신규 이웃 (소통 기간 부족으로 무조건 보호)
+      const newProtectedNeighbors: ParsedNeighbor[] = []; // 유예기간 이내 신규 이웃 무조건 보호
       const uncommunicatedList: ParsedNeighbor[] = [];
 
       parsedList.forEach((item) => {
-        // 추가일 파싱하여 30일 이내 신규 이웃인지 정밀 판별
-        let daysSinceAdded = 999;
+        // 추가일 파싱하여 유예기간 이내 신규 이웃인지 정밀 판별 (날짜 미존재 시 null)
+        let daysSinceAdded: number | null = null;
         if (item.addedDate) {
           const clean = item.addedDate.replace(/[^0-9.]/g, '').trim();
           const parts = clean.split('.').filter(Boolean).map(Number);
@@ -617,7 +718,7 @@ export default function NeighborAnalyticsPage() {
             }
           }
         }
-        const isNewNeighbor = daysSinceAdded <= 30; // 맺은 지 30일(1달) 이내인 신규 이웃
+        const isNewNeighbor = daysSinceAdded !== null && daysSinceAdded <= graceDays;
 
         const check = checkRealCommunicator(item);
         if (check.isComm) {
@@ -630,23 +731,30 @@ export default function NeighborAnalyticsPage() {
           // 신규 이웃은 아직 소통할 기간이 부족하므로 무소통 목록에서 원천 배제하여 안전 보호!
           newProtectedNeighbors.push(item);
         } else {
-          // 맺은 지 30일이 넘었는데도 소통이 없는 이웃만 무소통 후보로 등록
+          // 유예기간이 넘었는데도 소통이 없는 이웃만 무소통 후보로 등록
           uncommunicatedList.push(item);
         }
       });
 
       // D. 무소통 이웃 선별:
-      // ★ 핵심: 소통 이웃 및 30일 이내 신규 이웃은 단 1명도 들어갈 수 없음! 오직 30일 초과 uncommunicatedList 중에서만 선별!
-      const inactiveCount = Math.max(1, Math.round(uncommunicatedList.length * cutoffRatio));
-      const rawInactives = uncommunicatedList.slice(uncommunicatedList.length - inactiveCount);
+      // ★ 핵심: 소통 이웃 및 유예기간 이내 신규 이웃은 단 1명도 들어갈 수 없음!
+      const inactiveCount =
+        uncommunicatedList.length > 0
+          ? Math.max(1, Math.round(uncommunicatedList.length * cutoffRatio))
+          : 0;
+      const rawInactives =
+        inactiveCount > 0
+          ? uncommunicatedList.slice(uncommunicatedList.length - inactiveCount)
+          : [];
 
       const formattedInactives: InactiveNeighbor[] = rawInactives.map((item) => ({
         id: item.id,
         nickname: item.nickname,
         group: item.group || '기본그룹',
-        reason: logNos.length > 0 
-          ? `맺은 지 30일 초과 & 최근 댓글 소통 0회` 
-          : `맺은 지 30일 초과 & 장기 미활동 (하위 ${Math.round(cutoffRatio * 100)}%)`,
+        reason:
+          commenterMap.size > 0
+            ? `최근 ${duration}개월 · 댓글 소통 0회 (하위 ${Math.round(cutoffRatio * 100)}%)`
+            : `최근 ${duration}개월 기준 장기 미활동 후보 (하위 ${Math.round(cutoffRatio * 100)}%)`,
         selected: false // ★ 소통 이웃이 실수로 일괄 삭제되는 것을 100% 방지하기 위해 기본 선택 해제
       }));
       setInactiveNeighbors(formattedInactives);
@@ -748,7 +856,7 @@ export default function NeighborAnalyticsPage() {
         date: new Date().toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
         blogId: targetId || '내 블로그',
         totalParsedCount: parsedList.length,
-        postCount: postCountFound > 0 ? postCountFound : 15,
+        postCount: postCountFound,
         healthScore: calculatedScore,
         topCommunicators: formattedTops,
         inactiveNeighbors: formattedInactives,
@@ -906,49 +1014,59 @@ export default function NeighborAnalyticsPage() {
     });
   };
 
-  // 🥇 1초 북마크릿 URL 동적 생성 핸들러
+  // 🥇 1초 북마크릿 URL 동적 생성 핸들러 (URL 길이 제한 안전 캡 + 실제 click 동기화)
   const generateBookmarkletUrl = () => {
     const selectedList = inactiveNeighbors.filter((i) => i.selected);
     const targetList = selectedList.length > 0 ? selectedList : inactiveNeighbors;
-    const safeCommunicatorNicks = topCommunicators.map((c) => c.nickname.trim()).filter(Boolean);
-    const userProtectedNicks = protectedNames.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
-    const allSafeNicks = Array.from(new Set([...safeCommunicatorNicks, ...userProtectedNicks]));
-    const targetNicks = targetList.map((i) => i.nickname.trim()).filter((n) => n && !allSafeNicks.some((s) => s.toLowerCase() === n.toLowerCase()));
+    const safeCommunicatorNicks = topCommunicators.map((c) => c.nickname.trim()).filter((n) => n.length >= 2);
+    const userProtectedNicks = protectedNames.split(/[,;\n]+/).map((s) => s.trim()).filter((n) => n.length >= 2);
+    const allSafeNicks = Array.from(new Set([...safeCommunicatorNicks, ...userProtectedNicks])).slice(0, 80);
+    const targetNicks = targetList
+      .map((i) => i.nickname.trim())
+      .filter((n) => n.length >= 2 && !allSafeNicks.some((s) => s.toLowerCase() === n.toLowerCase()))
+      .slice(0, 80);
 
     const code = `(function(){
       var targets = ${JSON.stringify(targetNicks)};
       var safes = ${JSON.stringify(allSafeNicks)};
+      function setCb(cb, want){
+        if(!cb) return;
+        if(cb.checked !== want){ cb.click(); }
+        if(cb.checked !== want){ cb.checked = want; cb.dispatchEvent(new Event('input',{bubbles:true})); cb.dispatchEvent(new Event('change',{bubbles:true})); }
+      }
       function scan(d){
         if(!d) return 0;
         try {
-          var rows = d.querySelectorAll('table tr, tbody tr, .buddy_list li, ul li');
-          var matched = 0, prot = 0;
-          rows.forEach(function(r){
-            var t = (r.innerText||'').toLowerCase();
-            var cb = r.querySelector('input[type="checkbox"]');
-            if(!cb || !t) return;
-            var isSafe = safes.some(function(s){ return s && t.indexOf(s.toLowerCase()) > -1; });
+          var cbs = d.querySelectorAll('input[type="checkbox"]');
+          var matched = 0, prot = 0, seen = new Set();
+          cbs.forEach(function(cb){
+            if(cb.disabled) return;
+            var nm = (cb.name||cb.id||'').toLowerCase();
+            if(nm.indexOf('all')>-1) return;
+            var r = cb.closest('tr') || cb.closest('li');
+            if(!r || seen.has(r) || r.querySelector('table') || r.querySelector('th')) return;
+            var t = (r.innerText||'').trim();
+            if(!t || t.indexOf('전체선택')>-1) return;
+            seen.add(r);
+            var tl = t.toLowerCase();
+            var isSafe = safes.some(function(s){ return s.length>=2 && tl.indexOf(s.toLowerCase()) > -1; });
             if(isSafe){
-              if(cb.checked){ cb.checked = false; cb.dispatchEvent(new Event('change',{bubbles:true})); }
+              setCb(cb, false);
               r.style.backgroundColor = '#dcfce7';
               r.style.outline = '2px solid #22c55e';
               prot++;
               return;
             }
-            var isTarget = targets.some(function(tg){ return tg && t.indexOf(tg.toLowerCase()) > -1; });
+            var isTarget = targets.some(function(tg){ return tg.length>=2 && tl.indexOf(tg.toLowerCase()) > -1; });
             if(isTarget){
-              if(!cb.checked){
-                cb.checked = true;
-                cb.dispatchEvent(new Event('change',{bubbles:true}));
-                cb.dispatchEvent(new Event('click',{bubbles:true}));
-              }
+              setCb(cb, true);
               r.style.backgroundColor = '#ffe4e6';
               r.style.outline = '2px solid #f43f5e';
               matched++;
             }
           });
           if(matched > 0 || prot > 0){
-            alert('🎉 [Gifty 1초 이웃정리 완료]\\n\\n🛡️ 찐이웃 보호: ' + prot + '명 (초록색 표시 & 체크 해제)\\n❌ 무소통 이웃 선택: ' + matched + '명 (분홍색 표시 & 체크 완료)\\n\\n상단 [이웃 삭제] 버튼을 누르면 정리가 완료됩니다!');
+            alert('🎉 [Gifty 1초 이웃정리 완료]\\n\\n🛡️ 찐이웃 보호: ' + prot + '명 (초록색 · 체크 해제)\\n❌ 무소통 이웃 선택: ' + matched + '명 (분홍색 · 자동 체크)\\n\\n화면의 [삭제] 버튼을 누르면 정리가 완료됩니다!');
             return matched + prot;
           }
         } catch(e){}
@@ -959,15 +1077,7 @@ export default function NeighborAnalyticsPage() {
       for(var i=0; i<f.length; i++){
         try { if(scan(f[i].contentDocument || f[i].contentWindow.document) > 0) return; } catch(e){}
       }
-      for(var j=0; j<f.length; j++){
-        if(f[j].src && (f[j].src.indexOf('Buddy') > -1 || f[j].src.indexOf('buddy') > -1)){
-          if(confirm('💡 [안내] 네이버 단독 전체화면으로 이동합니다.\\n\\n이동 후 상단 북마크 [🧹 Gifty 이웃정리]를 한 번만 더 눌러주세요!')){
-            location.href = f[j].src;
-            return;
-          }
-        }
-      }
-      alert('이웃 관리 표를 찾지 못했습니다.\\n\\n네이버 [내가 추가한 이웃 > 이웃목록] 화면인지 확인해 주세요.');
+      alert('이웃 관리 표를 찾지 못했습니다.\\n\\n네이버 [내가 추가한 이웃 > 이웃목록] 화면인지 확인하거나, Cross-Origin 프레임 제한이 없는 [Gifty 크롬 확장 프로그램 v2.0]을 이용해 주세요!');
     })()`.replace(/\s+/g, ' ');
 
     return `javascript:${encodeURIComponent(code)}`;
@@ -1013,28 +1123,41 @@ export default function NeighborAnalyticsPage() {
       .filter((n) => n && !allSafeNicks.some((s) => s.toLowerCase() === n.toLowerCase()));
 
     const targetBlogId = cleanBlogId(blogId);
+    const targetBlogNo = resolvedBlogNo || '';
     const logNosToScan = recentLogNos.slice(0, 10);
 
     const scriptCode = `(async function(){
-  console.log('%c🛡️ [Gifty] 찐이웃(공감·댓글) 100% 보호 & 무소통 이웃 스마트 선택 엔진 가동...', 'color:#059669;font-size:13px;font-weight:bold;');
+  console.log('%c🛡️ [Gifty v2.0] 찐이웃(공감·댓글) 100% 보호 & 무소통 이웃 스마트 선택 엔진 가동...', 'color:#059669;font-size:13px;font-weight:bold;');
   const blogId = ${JSON.stringify(targetBlogId)};
+  const blogNo = ${JSON.stringify(targetBlogNo)};
   const logNos = ${JSON.stringify(logNosToScan)};
   const targets = ${JSON.stringify(targetNicks)};
   const baseSafe = ${JSON.stringify(allSafeNicks)};
-  const liveSafeNicks = new Set(baseSafe.map(n => n.toLowerCase()));
+  const liveSafeNicks = new Set(baseSafe.filter(n => n.length >= 2).map(n => n.toLowerCase()));
 
-  // 1. 네이버 댓글 작성자 실시간 수집 (JSONP 무제한 통신)
-  if (blogId && logNos.length > 0) {
+  function setCb(cb, want) {
+    if (!cb) return;
+    if (cb.checked !== want) cb.click();
+    if (cb.checked !== want) {
+      cb.checked = want;
+      cb.dispatchEvent(new Event('input', { bubbles: true }));
+      cb.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }
+
+  // 1. 네이버 댓글 작성자 실시간 수집 (blogNo 우선 JSONP 통신)
+  if ((blogNo || blogId) && logNos.length > 0) {
     try {
+      const objOwner = blogNo || blogId;
       const commentPromises = logNos.map(no => new Promise(resolve => {
         const cb = 'cbox_' + Math.random().toString(36).slice(2);
         const s = document.createElement('script');
-        s.src = 'https://apis.naver.com/commentBox/cbox/web_naver_list_jsonp.json?ticket=blog&pool=cbox3&_callback=' + cb + '&lang=ko&country=KR&objectId=' + blogId + '_201_' + no + '&pageSize=100';
+        s.src = 'https://apis.naver.com/commentBox/cbox/web_naver_list_jsonp.json?ticket=blog&pool=cbox3&_callback=' + cb + '&lang=ko&country=KR&objectId=' + objOwner + '_201_' + no + '&pageSize=100';
         window[cb] = (data) => {
           try {
             if (data && data.result && Array.isArray(data.result.commentList)) {
               data.result.commentList.forEach(c => {
-                if (c.userName) liveSafeNicks.add(c.userName.trim().toLowerCase());
+                if (c && !c.deleted && c.userName && c.userName.trim().length >= 2) liveSafeNicks.add(c.userName.trim().toLowerCase());
               });
             }
           } catch(e){}
@@ -1044,15 +1167,15 @@ export default function NeighborAnalyticsPage() {
         };
         s.onerror = () => { delete window[cb]; s.remove(); resolve(); };
         document.head.appendChild(s);
-        setTimeout(resolve, 1500);
+        setTimeout(resolve, 1800);
       }));
       await Promise.all(commentPromises);
     } catch(e){}
   }
 
-  // 2. 네이버 공감(하트) 누른 찐이웃 실시간 수집 (네이버 로그인 쿠키 세션 직접 활용)
+  // 2. 네이버 공감(하트) 누른 찐이웃 실시간 수집
   if (blogId && logNos.length > 0) {
-    for (const no of logNos) {
+    for (const no of logNos.slice(0, 6)) {
       try {
         const res = await fetch('https://blog.naver.com/SympathyHistoryList.naver?blogId=' + blogId + '&logNo=' + no, { credentials: 'include' });
         if (res.ok) {
@@ -1076,29 +1199,32 @@ export default function NeighborAnalyticsPage() {
   function scan(d) {
     if (!d) return;
     try {
-      const rows = d.querySelectorAll('table tr, tbody tr, .buddy_list li, ul li, tr');
-      rows.forEach(r => {
-        const t = (r.innerText || '').toLowerCase();
-        if (!t) return;
-        const cb = r.querySelector('input[type="checkbox"]');
+      const seen = new Set();
+      d.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+        if (cb.disabled) return;
+        const nm = (cb.name || cb.id || '').toLowerCase();
+        if (nm.includes('all')) return;
+        const r = cb.closest('tr') || cb.closest('li');
+        if (!r || seen.has(r) || r.querySelector('table') || r.querySelector('th')) return;
+        const t = (r.innerText || '').trim().toLowerCase();
+        if (!t || t.includes('전체선택') || (t.includes('이웃그룹') && t.includes('추가일'))) return;
+        seen.add(r);
 
-        // [A-1] 공감/댓글 소통 이웃 확인
         let isSafe = false;
         liveSafeNicks.forEach(sn => {
-          if (t.includes(sn)) isSafe = true;
+          if (sn.length >= 2 && t.includes(sn)) isSafe = true;
         });
 
-        // [A-2] 그룹 화이트리스트 절대 보호: '찐이웃', '지인', '가족' 등 지정 그룹 무조건 100% 안전 보호
-        const isProtectedGroup = ['찐이웃', '지인', '가족', 'vip', '보호', '서포터즈', '기자단', '단골'].some(kw => t.includes(kw));
+        const tds = Array.from(r.children).filter(el => el.tagName === 'TD');
+        const groupText = (tds[1]?.innerText || '').toLowerCase();
+        const isProtectedGroup = ['찐이웃', '지인', '가족', 'vip', '보호', '서포터즈', '기자단', '단골'].some(kw => groupText.includes(kw));
 
-        // [A-3] 신규 맺은 이웃(30일 이내) 100% 무조건 안심 보호
         let addedDate = null;
-        const tds = r.querySelectorAll('td');
-        if (tds && tds.length >= 6) {
+        if (tds.length >= 5) {
           const addedTdText = (tds[tds.length - 1]?.innerText || '').replace(/[^0-9.]/g, '').trim();
           const p = addedTdText.split('.').filter(Boolean).map(Number);
           if (p.length >= 3) {
-            let y = p[0] < 100 ? p[0] + 2000 : p[0];
+            const y = p[0] < 100 ? p[0] + 2000 : p[0];
             addedDate = new Date(y, p[1] - 1, p[2]);
           }
         }
@@ -1107,19 +1233,18 @@ export default function NeighborAnalyticsPage() {
           if (dMatches.length > 0) {
             const p = dMatches[dMatches.length - 1].replace(/[^0-9.]/g, '').split('.').filter(Boolean).map(Number);
             if (p.length >= 3) {
-              let y = p[0] < 100 ? p[0] + 2000 : p[0];
+              const y = p[0] < 100 ? p[0] + 2000 : p[0];
               addedDate = new Date(y, p[1] - 1, p[2]);
             }
           }
         }
 
         const now = Date.now();
-        const daysSinceAdded = addedDate ? Math.max(0, Math.floor((now - addedDate.getTime()) / 86400000)) : 0;
-        const isNewNeighbor = daysSinceAdded <= 30; // 30일(1달) 이내 신규 이웃
+        const daysSinceAdded = addedDate && !isNaN(addedDate.getTime()) ? Math.max(0, Math.floor((now - addedDate.getTime()) / 86400000)) : null;
+        const isNewNeighbor = daysSinceAdded !== null && daysSinceAdded <= 30;
 
-        // 뱃지 부착 헬퍼
-        const blogLink = r.querySelector('a[href*="blog.naver.com"]');
-        const badgeTarget = blogLink || (tds.length >= 4 ? tds[3] : r);
+        const blogLink = r.querySelector('a[href*="blog.naver.com"], a[href*="blogId="]');
+        const badgeTarget = blogLink?.parentElement || (tds.length >= 3 ? tds[2] : r);
         function attachBadge(txt, color, bg) {
           try {
             badgeTarget.querySelectorAll('.gifty-reason-badge').forEach(b => b.remove());
@@ -1131,30 +1256,20 @@ export default function NeighborAnalyticsPage() {
           } catch(e){}
         }
 
-        // 소통 이웃이거나 찐이웃 그룹, 또는 30일 이내 신규 이웃은 100% 안전 보호 (체크 해제 및 초록색 강조)
         if (isSafe || isProtectedGroup || isNewNeighbor) {
-          if (cb && cb.checked) {
-            cb.checked = false;
-            cb.dispatchEvent(new Event('change', { bubbles: true }));
-          }
+          setCb(cb, false);
           r.style.backgroundColor = '#dcfce7';
           r.style.outline = '2px solid #22c55e';
-          
           if (isProtectedGroup) attachBadge('🛡️ 찐이웃 그룹', '#047857', '#ecfdf5');
           else if (isNewNeighbor) attachBadge('🛡️ 새이웃 (D+' + daysSinceAdded + '일)', '#047857', '#ecfdf5');
-          else attachBadge('🛡️ 찐소통 이웃', '#047857', '#ecfdf5');
-
+          else attachBadge('💚 찐소통 이웃', '#047857', '#ecfdf5');
           protectedCount++;
           return;
         }
 
-        // [B-1] 탈퇴/비공개 블로그 1순위 타겟팅
-        const isDeletedOrPrivate = !blogLink || t.includes('비공개') || t.includes('탈퇴') || t.includes('존재하지 않는');
-        if (isDeletedOrPrivate && cb) {
-          if (!cb.checked) {
-            cb.checked = true;
-            cb.dispatchEvent(new Event('change', { bubbles: true }));
-          }
+        const isDeletedOrPrivate = t.includes('탈퇴한') || t.includes('비공개 블로그') || t.includes('존재하지 않는') || t.includes('삭제된 블로그');
+        if (isDeletedOrPrivate) {
+          setCb(cb, true);
           r.style.backgroundColor = '#ffe4e6';
           r.style.outline = '2px solid #f43f5e';
           attachBadge('❌ 탈퇴/비공개 의심', '#6d28d9', '#f5f3ff');
@@ -1162,17 +1277,12 @@ export default function NeighborAnalyticsPage() {
           return;
         }
 
-        // [B-2] 무소통 이웃 자동 체크 (30일 초과된 이웃 중 대상자만 체크 선택 및 분홍색 강조)
-        const isTarget = targets.some(n => t.includes(n.toLowerCase()));
-        if (isTarget && !isNewNeighbor && cb) {
-          if (!cb.checked) {
-            cb.checked = true;
-            cb.dispatchEvent(new Event('change', { bubbles: true }));
-            cb.dispatchEvent(new Event('click', { bubbles: true }));
-          }
+        const isTarget = targets.some(n => n.length >= 2 && t.includes(n.toLowerCase()));
+        if (isTarget) {
+          setCb(cb, true);
           r.style.backgroundColor = '#ffe4e6';
           r.style.outline = '2px solid #f43f5e';
-          attachBadge('❌ 30일 초과 무소통', '#be123c', '#fff1f2');
+          attachBadge('❌ 무소통 정리 대상', '#be123c', '#fff1f2');
           checkedCount++;
         }
       });
@@ -1185,15 +1295,14 @@ export default function NeighborAnalyticsPage() {
   });
 
   if (checkedCount > 0 || protectedCount > 0) {
-    alert('🎉 [Gifty 스마트 이웃 정리 완료]\\n\\n' +
-      '🛡️ 찐이웃·신규이웃(30일 이내) 보호: ' + protectedCount + '명 (초록색 표시 & 체크 해제)\\n' +
-      '❌ 30일 초과 무소통 이웃 자동 선택: ' + checkedCount + '명 (분홍색 표시 & 체크 완료)\\n\\n' +
-      '※ 맺은 지 1달(30일) 이내의 새이웃은 억울하게 삭제되지 않도록 100% 안전 보호(초록색)되었습니다.\\n' +
-      '상단의 [이웃 삭제] 버튼을 누르시면 안전하게 정리됩니다.');
+    alert('🎉 [Gifty v2.0 스마트 이웃 정리 완료]\\n\\n' +
+      '🛡️ 찐이웃·신규이웃 보호: ' + protectedCount + '명 (초록색 · 체크 해제)\\n' +
+      '❌ 무소통 이웃 자동 선택: ' + checkedCount + '명 (분홍색 · 자동 체크)\\n\\n' +
+      '화면의 [삭제] 버튼을 누르시면 안전하게 정리됩니다.');
   } else {
     alert('💡 [알림] 네이버 내부 프레임(mainFrame) 선택이 필요합니다!\\n\\n' +
-      '1. 현재 F12 콘솔 창 상단의 [top ▾] 버튼을 클릭해 주세요.\\n' +
-      '2. 목록에서 [mainFrame]을 선택해 주세요.\\n' +
+      '1. F12 콘솔 창 상단의 [top ▾] 버튼을 클릭해 주세요.\\n' +
+      '2. 목록에서 [mainFrame] 또는 이웃 목록 프레임을 선택해 주세요.\\n' +
       '3. 코드를 다시 붙여넣고 Enter를 누르시면 1초 만에 자동 선택됩니다!');
   }
 })();`.replace(/\n\s+/g, ' ');
@@ -1331,18 +1440,18 @@ export default function NeighborAnalyticsPage() {
             <div className="relative z-10 space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="bg-gradient-to-r from-amber-500/20 to-orange-500/20 text-amber-300 border border-amber-400/30 px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 backdrop-blur-sm">
-                  <Sparkles size={12} className="text-amber-400" /> 복사·붙여넣기 0초 해결 (추천)
+                  <Sparkles size={12} className="text-amber-400" /> v2.0 대폭 업그레이드 (추천)
                 </span>
-                <span className="text-[11px] text-indigo-200 font-bold">Gifty 크롬 확장 프로그램</span>
+                <span className="text-[11px] text-indigo-200 font-bold">Gifty 크롬 확장 프로그램 v2.0</span>
               </div>
 
               <div>
                 <h3 className="text-lg sm:text-xl font-black text-white flex items-center gap-2">
-                  <span>압축 풀고 [1초_자동설치] 더블클릭하면 끝!</span>
+                  <span>실시간 댓글·공감 찐이웃 보호 + 분석실 자동 연동!</span>
                   <span className="text-amber-400">⚡</span>
                 </h3>
                 <p className="text-xs sm:text-sm text-indigo-100 leading-relaxed mt-1">
-                  다운로드 후 <strong>[압축 풀기]</strong>를 누르고, 크롬 창(chrome://extensions)에 폴더를 쓱 끌어다 놓으시면 즉시 장착 완료됩니다!
+                  다운로드 후 <strong>[압축 풀기]</strong> → <code className="bg-white/15 px-1.5 py-0.5 rounded font-mono text-xs">chrome://extensions</code>에서 <strong>[개발자 모드 ON]</strong> 후 폴더를 쓱 끌어다 놓으면 즉시 장착됩니다!
                 </p>
               </div>
 
@@ -1656,7 +1765,9 @@ export default function NeighborAnalyticsPage() {
                     이웃 소통 건강 지수: <span className="text-emerald-200">{healthScore}점</span>
                   </h2>
                   <p className="text-xs sm:text-sm text-emerald-100 mt-1.5">
-                    고객님의 실제 이웃 명단({totalParsedCount}명)과 최근 포스팅({postCount}개)의 실제 댓글 데이터를 실시간 대조하여 소통 이웃을 100% 자동 보호했습니다.
+                    {postCount > 0
+                      ? `고객님의 실제 이웃 명단(${totalParsedCount}명)과 최근 포스팅 ${postCount}개의 댓글 데이터(소통자 ${verifiedCommenterCount}명 확인)를 실시간 대조하여 찐이웃을 보호했습니다.`
+                      : `고객님의 실제 이웃 명단(${totalParsedCount}명)을 기준으로 최근 ${duration}개월 활동·유예기간을 반영해 안전하게 분석했습니다.`}
                   </p>
                 </div>
 
@@ -3257,7 +3368,7 @@ export default function NeighborAnalyticsPage() {
                 </div>
 
                 <div className="text-[10px] text-slate-500 bg-slate-100/80 p-2 rounded-xl">
-                  ※ 또는 압축 푼 폴더 안의 <strong>[1초_자동설치.bat]</strong>을 더블클릭하고 엔터를 누르셔도 됩니다.
+                  ※ 압축 푼 폴더 안의 <strong>[1초_자동설치.bat]</strong>을 더블클릭하면 크롬 확장 관리창과 폴더가 자동으로 나란히 열립니다. (열려있던 탭은 닫히지 않습니다!)
                 </div>
               </div>
 

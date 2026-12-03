@@ -54,9 +54,10 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
       );
     }
 
-    // 모바일 프로필 파싱 (실제 닉네임, 블로그명, 이웃수, 방문자수)
+    // 모바일 프로필 파싱 (실제 닉네임, 블로그명, 숫자 blogNo, 이웃수, 방문자수)
     let nickname = cleanId;
     let blogTitle = cleanId;
+    let blogNo = '';
     let neighborCount = 0;
     let totalVisitors = 0;
     let todayVisitors = 0;
@@ -68,6 +69,12 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
       const blogNameMatch = html.match(/"blogName"\s*:\s*"([^"]+)"/);
       if (blogNameMatch) blogTitle = blogNameMatch[1];
 
+      const blogNoMatch =
+        html.match(/"blogNo"\s*:\s*"?(\d{4,15})"?/) ||
+        html.match(/blogNo\s*=\s*['"]?(\d{4,15})['"]?/) ||
+        html.match(/blogNo=(\d{4,15})/);
+      if (blogNoMatch) blogNo = blogNoMatch[1];
+
       const countMatch = html.match(/"subscriberCount"\s*:\s*([0-9]+)/) || html.match(/이웃\s*<em>([0-9,]+)<\/em>/);
       if (countMatch) neighborCount = parseInt(countMatch[1].replace(/,/g, ''), 10) || 0;
 
@@ -78,16 +85,35 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
       if (todayMatch) todayVisitors = parseInt(todayMatch[1].replace(/,/g, ''), 10) || 0;
     }
 
+    // RSS에서 최근 글 logNo 목록 추출 (최대 15개)
+    const recentLogNos: string[] = [];
+    if (xml) {
+      const seen = new Set<string>();
+      const itemMatches = xml.match(/<item[\s\S]*?<\/item>/gi) || [];
+      for (const item of itemMatches) {
+        const linkMatch = item.match(/<link[^>]*>([\s\S]*?)<\/link>/i);
+        const link = linkMatch ? linkMatch[1].trim() : '';
+        const m = link.match(/\/(\d{8,15})(?:[/?#]|$)/) || link.match(/logNo=(\d{8,15})/);
+        if (m && m[1] && !seen.has(m[1])) {
+          seen.add(m[1]);
+          recentLogNos.push(m[1]);
+        }
+        if (recentLogNos.length >= 15) break;
+      }
+    }
+
     return new Response(
       JSON.stringify({
         success: true,
         data: {
           blogId: cleanId,
+          blogNo,
           nickname,
           blogTitle,
           neighborCount,
           totalVisitors,
           todayVisitors,
+          recentLogNos,
           xml: xml || ''
         }
       }),
