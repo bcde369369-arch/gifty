@@ -132,7 +132,7 @@ export default function NeighborAnalyticsPage() {
   const [recentLogNos, setRecentLogNos] = useState<string[]>([]);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // 💾 컴포넌트 마운트 시 로컬스토리지 히스토리 & 당일 답방 현황 로드 + 확장프로그램 v2.0 브릿지 수신
+  // 💾 컴포넌트 마운트 시 로컬스토리지 히스토리 & 당일 답방 현황 로드 + 확장프로그램 v2.1 브릿지 수신
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
@@ -163,7 +163,7 @@ export default function NeighborAnalyticsPage() {
 
       const countLabel = syncData.count ? `${syncData.count}명의 ` : '';
       setSyncNotice(
-        `⚡ 크롬 확장 프로그램 v2.0에서 ${syncData.blogId ? syncData.blogId + '님의 ' : ''}${countLabel}이웃 데이터를 자동 연동했습니다! 아래 [실제 이웃 소통 진단 시작] 버튼을 눌러 바로 확인하세요.`
+        `⚡ 크롬 확장 프로그램 v2.1에서 ${syncData.blogId ? syncData.blogId + '님의 ' : ''}${countLabel}이웃 데이터를 자동 연동했습니다! 아래 [실제 이웃 소통 진단 시작] 버튼을 눌러 바로 확인하세요.`
       );
       try {
         localStorage.removeItem('gifty_extension_sync_data');
@@ -1077,7 +1077,7 @@ export default function NeighborAnalyticsPage() {
       for(var i=0; i<f.length; i++){
         try { if(scan(f[i].contentDocument || f[i].contentWindow.document) > 0) return; } catch(e){}
       }
-      alert('이웃 관리 표를 찾지 못했습니다.\\n\\n네이버 [내가 추가한 이웃 > 이웃목록] 화면인지 확인하거나, Cross-Origin 프레임 제한이 없는 [Gifty 크롬 확장 프로그램 v2.0]을 이용해 주세요!');
+      alert('이웃 관리 표를 찾지 못했습니다.\\n\\n네이버 [내가 추가한 이웃 > 이웃목록] 화면인지 확인하거나, Cross-Origin 프레임 제한이 없는 [Gifty 크롬 확장 프로그램 v2.1]을 이용해 주세요!');
     })()`.replace(/\s+/g, ' ');
 
     return `javascript:${encodeURIComponent(code)}`;
@@ -1127,7 +1127,7 @@ export default function NeighborAnalyticsPage() {
     const logNosToScan = recentLogNos.slice(0, 10);
 
     const scriptCode = `(async function(){
-  console.log('%c🛡️ [Gifty v2.0] 찐이웃(공감·댓글) 100% 보호 & 무소통 이웃 스마트 선택 엔진 가동...', 'color:#059669;font-size:13px;font-weight:bold;');
+  console.log('%c🛡️ [Gifty v2.1] 찐이웃(공감·댓글) 100% 보호 & 무소통 이웃 스마트 선택 엔진 가동...', 'color:#059669;font-size:13px;font-weight:bold;');
   const blogId = ${JSON.stringify(targetBlogId)};
   const blogNo = ${JSON.stringify(targetBlogNo)};
   const logNos = ${JSON.stringify(logNosToScan)};
@@ -1295,7 +1295,7 @@ export default function NeighborAnalyticsPage() {
   });
 
   if (checkedCount > 0 || protectedCount > 0) {
-    alert('🎉 [Gifty v2.0 스마트 이웃 정리 완료]\\n\\n' +
+    alert('🎉 [Gifty v2.1 스마트 이웃 정리 완료]\\n\\n' +
       '🛡️ 찐이웃·신규이웃 보호: ' + protectedCount + '명 (초록색 · 체크 해제)\\n' +
       '❌ 무소통 이웃 자동 선택: ' + checkedCount + '명 (분홍색 · 자동 체크)\\n\\n' +
       '화면의 [삭제] 버튼을 누르시면 안전하게 정리됩니다.');
@@ -1440,9 +1440,9 @@ export default function NeighborAnalyticsPage() {
             <div className="relative z-10 space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="bg-gradient-to-r from-amber-500/20 to-orange-500/20 text-amber-300 border border-amber-400/30 px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 backdrop-blur-sm">
-                  <Sparkles size={12} className="text-amber-400" /> v2.0 대폭 업그레이드 (추천)
+                  <Sparkles size={12} className="text-amber-400" /> v2.1 대폭 업그레이드 (추천)
                 </span>
-                <span className="text-[11px] text-indigo-200 font-bold">Gifty 크롬 확장 프로그램 v2.0</span>
+                <span className="text-[11px] text-indigo-200 font-bold">Gifty 크롬 확장 프로그램 v2.1</span>
               </div>
 
               <div>
@@ -1457,8 +1457,8 @@ export default function NeighborAnalyticsPage() {
 
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
                 <a
-                  href="/downloads/gifty-neighbor-cleaner.zip"
-                  download="gifty-neighbor-cleaner.zip"
+                  href="/downloads/gifty-neighbor-cleaner.zip?v=2.1.0"
+                  download="gifty-neighbor-cleaner-v2.1.zip"
                   className="px-4 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white font-black text-xs rounded-xl shadow-md transition-all flex items-center gap-1.5 active:scale-95 cursor-pointer"
                 >
                   <Download size={14} />
@@ -2418,8 +2418,8 @@ export default function NeighborAnalyticsPage() {
                             <p className="text-[11px] text-slate-300">다운로드 후 압축을 풀어주세요.</p>
                           </div>
                           <a
-                            href="/downloads/gifty-neighbor-cleaner.zip"
-                            download="gifty-neighbor-cleaner.zip"
+                            href="/downloads/gifty-neighbor-cleaner.zip?v=2.1.0"
+                            download="gifty-neighbor-cleaner-v2.1.zip"
                             className="px-4 py-2 bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-black text-xs rounded-xl shadow transition-all flex items-center gap-1.5 shrink-0"
                           >
                             <Download size={14} />
@@ -2445,7 +2445,7 @@ export default function NeighborAnalyticsPage() {
                           <div className="space-y-0.5">
                             <p className="font-bold text-amber-200">🔄 이미 구버전(v1.x)을 쓰고 계신가요?</p>
                             <p className="text-[11px] text-amber-100/90">
-                              <code className="bg-black/30 px-1 py-0.5 rounded font-mono">chrome://extensions</code>에서 기존 Gifty를 <strong>[삭제]</strong>한 뒤 최신 v2.0 폴더를 다시 로드하고 네이버 탭을 새로고침(F5)해 주세요!
+                              <code className="bg-black/30 px-1 py-0.5 rounded font-mono">chrome://extensions</code>에서 기존 Gifty를 <strong>[삭제]</strong>한 뒤 최신 v2.1 폴더를 다시 로드하고 네이버 탭을 새로고침(F5)해 주세요!
                             </p>
                           </div>
                           <button
@@ -3316,7 +3316,7 @@ export default function NeighborAnalyticsPage() {
 
             <div className="space-y-1.5">
               <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-indigo-100 text-indigo-800 rounded-full text-xs font-black">
-                <Sparkles size={14} className="text-indigo-600" /> v2.0 최초 1분 설치 · 기존 사용자 업데이트 가이드
+                <Sparkles size={14} className="text-indigo-600" /> v2.1 최초 1분 설치 · 기존 사용자 업데이트 가이드
               </div>
               <h3 className="text-xl font-black text-slate-900">
                 크롬 확장 프로그램 설치 · 업데이트 가이드 🚀
@@ -3332,7 +3332,7 @@ export default function NeighborAnalyticsPage() {
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-black text-amber-950 flex items-center gap-1.5 text-sm">
                     <span>🔄</span>
-                    <span>이미 설치해 두신 분 — v2.0 업데이트 방법 (30초)</span>
+                    <span>이미 설치해 두신 분 — v2.1 업데이트 방법 (30초)</span>
                   </span>
                   <span className="text-[10px] bg-amber-600 text-white font-black px-2 py-0.5 rounded-full shrink-0">필독</span>
                 </div>
@@ -3349,7 +3349,7 @@ export default function NeighborAnalyticsPage() {
                   <div className="flex items-start gap-2">
                     <span className="w-4 h-4 rounded-full bg-amber-600 text-white font-black flex items-center justify-center shrink-0 text-[10px] mt-0.5">2</span>
                     <div>
-                      <strong>최신 v2.0 파일 다시 받기 &amp; 새 폴더에 압축 풀기:</strong> 아래 <strong>[📥 패키지 다운로드 (.zip)]</strong>로 최신 파일을 받은 뒤, 기존에 풀어둔 옛날 폴더와 헷갈리지 않게 <strong>옛날 폴더는 지우고 새로 압축 풀기</strong> 진행
+                      <strong>최신 v2.1 파일 다시 받기 &amp; 새 폴더에 압축 풀기:</strong> 아래 <strong>[📥 패키지 다운로드 (.zip)]</strong>로 최신 파일을 받은 뒤, 기존에 풀어둔 옛날 폴더와 헷갈리지 않게 <strong>옛날 폴더는 지우고 새로 압축 풀기</strong> 진행
                     </div>
                   </div>
                   <div className="flex items-start gap-2">
@@ -3395,8 +3395,8 @@ export default function NeighborAnalyticsPage() {
                   <div>반드시 <span className="bg-amber-200/80 px-1.5 py-0.5 rounded font-black text-amber-950">[압축 풀기(X)]</span> 버튼을 누르셔야 정상 작동합니다! (임시 실행 X)</div>
                 </div>
                 <a
-                  href="/downloads/gifty-neighbor-cleaner.zip"
-                  download="gifty-neighbor-cleaner.zip"
+                  href="/downloads/gifty-neighbor-cleaner.zip?v=2.1.0"
+                  download="gifty-neighbor-cleaner-v2.1.zip"
                   className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl transition-all shadow-sm flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer mt-1"
                 >
                   <Download size={14} />
@@ -3462,8 +3462,8 @@ export default function NeighborAnalyticsPage() {
 
             <div className="flex gap-2 pt-2 border-t border-slate-100">
               <a
-                href="/downloads/gifty-neighbor-cleaner.zip"
-                download="gifty-neighbor-cleaner.zip"
+                href="/downloads/gifty-neighbor-cleaner.zip?v=2.1.0"
+                download="gifty-neighbor-cleaner-v2.1.zip"
                 className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs transition-colors flex items-center justify-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
               >
                 <Download size={15} />
