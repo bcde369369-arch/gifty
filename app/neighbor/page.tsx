@@ -1471,7 +1471,7 @@ export default function NeighborAnalyticsPage() {
                   className="px-4 py-2.5 bg-white/15 hover:bg-white/25 border border-white/20 text-white font-black text-xs rounded-xl transition-all flex items-center gap-1.5 active:scale-95 cursor-pointer"
                 >
                   <HelpCircle size={14} />
-                  <span>📖 초간단 1분 설치 방법</span>
+                  <span>📖 초간단 1분 설치 · 업데이트 방법</span>
                 </button>
               </div>
             </div>
@@ -2440,6 +2440,22 @@ export default function NeighborAnalyticsPage() {
                             네이버 [내가 추가한 이웃] 창에 들어가면 우측 하단에 <strong>[⚡ 1초 무소통 정리]</strong> 전용 버튼이 자동으로 뜹니다. 버튼을 누르고 상단 [이웃 삭제]를 누르면 끝!
                           </p>
                         </div>
+
+                        <div className="p-3 bg-amber-500/15 rounded-xl border border-amber-400/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="space-y-0.5">
+                            <p className="font-bold text-amber-200">🔄 이미 구버전(v1.x)을 쓰고 계신가요?</p>
+                            <p className="text-[11px] text-amber-100/90">
+                              <code className="bg-black/30 px-1 py-0.5 rounded font-mono">chrome://extensions</code>에서 기존 Gifty를 <strong>[삭제]</strong>한 뒤 최신 v2.0 폴더를 다시 로드하고 네이버 탭을 새로고침(F5)해 주세요!
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setShowExtensionModal(true)}
+                            className="px-3 py-1.5 bg-amber-400/20 hover:bg-amber-400/30 border border-amber-300/40 text-amber-100 font-bold text-[11px] rounded-lg shrink-0 cursor-pointer transition-colors"
+                          >
+                            자세한 업데이트 방법 보기
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -3300,17 +3316,66 @@ export default function NeighborAnalyticsPage() {
 
             <div className="space-y-1.5">
               <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-indigo-100 text-indigo-800 rounded-full text-xs font-black">
-                <Sparkles size={14} className="text-indigo-600" /> 최초 1회 1분 설치 (초간단)
+                <Sparkles size={14} className="text-indigo-600" /> v2.0 최초 1분 설치 · 기존 사용자 업데이트 가이드
               </div>
               <h3 className="text-xl font-black text-slate-900">
-                크롬 확장 프로그램 설치 가이드 🚀
+                크롬 확장 프로그램 설치 · 업데이트 가이드 🚀
               </h3>
               <p className="text-xs text-slate-500 leading-relaxed">
-                한 번만 설치해 두시면 앞으로 네이버 블로그 창에서 클릭 한 번으로 모든 이웃 목록과 소통 데이터를 자동 분석할 수 있습니다.
+                한 번만 설치해 두시면 네이버 블로그 창에서 클릭 한 번으로 댓글·공감 찐이웃 보호와 분석실 자동 연동을 이용하실 수 있습니다.
               </p>
             </div>
 
             <div className="space-y-3.5 text-xs">
+              {/* 🔄 기존 버전 사용자 업데이트 안내 (최상단 강조) */}
+              <div className="p-4 bg-amber-50 rounded-2xl border-2 border-amber-300/90 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-black text-amber-950 flex items-center gap-1.5 text-sm">
+                    <span>🔄</span>
+                    <span>이미 설치해 두신 분 — v2.0 업데이트 방법 (30초)</span>
+                  </span>
+                  <span className="text-[10px] bg-amber-600 text-white font-black px-2 py-0.5 rounded-full shrink-0">필독</span>
+                </div>
+                <p className="text-[11px] text-amber-900 leading-relaxed">
+                  기존 버전(v1.x) 위에 단순 새로고침만 하시면 새 기능(댓글·공감 보호, 분석실 자동 연동)과 권한이 반영되지 않습니다. 아래 4단계대로 <strong>기존 버전 삭제 후 재등록</strong>해 주세요!
+                </p>
+                <div className="space-y-2 text-[11px] text-amber-950 leading-relaxed bg-white/90 p-3 rounded-xl border border-amber-200">
+                  <div className="flex items-start gap-2">
+                    <span className="w-4 h-4 rounded-full bg-amber-600 text-white font-black flex items-center justify-center shrink-0 text-[10px] mt-0.5">1</span>
+                    <div>
+                      <strong>기존 확장 프로그램 삭제:</strong> 크롬 주소창에 <code className="bg-amber-100 text-amber-900 px-1 py-0.5 rounded font-mono font-bold select-all">chrome://extensions</code> 입력 ➔ 기존 <strong>Gifty 네이버 블로그 이웃 안심 정리기</strong> 카드의 <span className="bg-rose-100 text-rose-700 px-1.5 py-0.5 rounded font-black">[삭제]</span> 버튼 클릭
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="w-4 h-4 rounded-full bg-amber-600 text-white font-black flex items-center justify-center shrink-0 text-[10px] mt-0.5">2</span>
+                    <div>
+                      <strong>최신 v2.0 파일 다시 받기 &amp; 새 폴더에 압축 풀기:</strong> 아래 <strong>[📥 패키지 다운로드 (.zip)]</strong>로 최신 파일을 받은 뒤, 기존에 풀어둔 옛날 폴더와 헷갈리지 않게 <strong>옛날 폴더는 지우고 새로 압축 풀기</strong> 진행
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="w-4 h-4 rounded-full bg-amber-600 text-white font-black flex items-center justify-center shrink-0 text-[10px] mt-0.5">3</span>
+                    <div>
+                      <strong>새 폴더 크롬에 다시 등록:</strong> <code className="bg-amber-100 text-amber-900 px-1 py-0.5 rounded font-mono font-bold">chrome://extensions</code>에서 <strong>[개발자 모드 ON]</strong> 확인 후, <strong>[압축해제된 확장 프로그램을 로드합니다]</strong> 클릭 ➔ 방금 푼 <strong>새 폴더</strong> 선택 (카드에 버전 <span className="bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-black">2.0.0</span> 표시 확인!)
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <span className="w-4 h-4 rounded-full bg-amber-600 text-white font-black flex items-center justify-center shrink-0 text-[10px] mt-0.5">4</span>
+                    <div>
+                      <strong>네이버 블로그 창 새로고침 (F5):</strong> 이미 열어두신 네이버 [내가 추가한 이웃] 화면에서 키보드 <strong>F5(새로고침)</strong>를 1번 누르시면 우측 하단에 <strong>✨ Gifty v2</strong> 버튼이 바로 뜹니다!
+                    </div>
+                  </div>
+                </div>
+                <div className="text-[10px] text-amber-900/90 space-y-1 pt-0.5">
+                  <div>💡 <strong>업데이트 확인 팁:</strong> 카드 버전이 여전히 <code className="bg-amber-200/70 px-1 rounded">1.5.0</code>이라면 옛날 폴더를 선택하신 것입니다. 기존 폴더 삭제 후 방금 받은 zip을 다시 풀어주세요.</div>
+                  <div>📌 삭제 후 재설치하면 상단 툴바의 보라색 &apos;G&apos; 핀 고정이 풀리므로, 우측 상단 <strong>🧩(퍼즐) ➔ 📌(핀)</strong>으로 다시 고정해 두시면 편합니다.</div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <div className="h-px flex-1 bg-slate-200"></div>
+                <span className="text-[11px] font-black text-slate-400">처음 설치하시는 분 (신규 설치 4단계)</span>
+                <div className="h-px flex-1 bg-slate-200"></div>
+              </div>
               {/* Step 1 */}
               <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-2">
                 <div className="flex items-center justify-between">
