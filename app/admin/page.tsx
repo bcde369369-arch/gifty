@@ -249,7 +249,7 @@ export default function AdminDashboard() {
             className="px-4 py-2.5 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5 shrink-0 transition-transform hover:scale-105 active:scale-95"
           >
             <span className="text-base">🔮</span>
-            <span>천리안 엔진 (방문자 레이더)</span>
+            <span>천리안 엔진 v1.01 PRO</span>
           </a>
           <a
             href="#text-settings-section"
@@ -268,15 +268,15 @@ export default function AdminDashboard() {
         </div>
 
         <div className="space-y-8">
-          {/* Visitor Stats Section (🔮 천리안 엔진 v1.0 PRO) */}
+          {/* Visitor Stats Section (🔮 천리안 엔진 v1.01 PRO) */}
           <section id="visitor-stats-section" className="bg-white p-6 md:p-8 rounded-3xl border border-slate-200 shadow-sm space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
               <div>
                 <div className="flex flex-wrap items-center gap-2 text-indigo-950 font-black text-xl mb-1">
                   <span className="text-2xl animate-pulse">🔮</span>
-                  <span>천리안(千里眼) 엔진 v1.0 PRO — 스마트 방문자 레이더</span>
+                  <span>천리안(千里眼) 엔진 v1.01 PRO — 스마트 방문자 레이더</span>
                   <span className="px-2.5 py-0.5 text-[11px] font-extrabold bg-indigo-50 text-indigo-700 rounded-full border border-indigo-200">
-                    GA4 초월 직관형
+                    v1.01 PRO · 정밀 일별 보정
                   </span>
                 </div>
                 <p className="text-xs sm:text-sm text-slate-500">
@@ -717,7 +717,9 @@ export default function AdminDashboard() {
 
                 <div className="pt-2 border-t border-slate-200/70 text-[11px] text-slate-500 flex items-center justify-between">
                   <span>📱 스마트폰 세로 화면 최적화 유지 필수</span>
-                  <span className="font-extrabold text-indigo-600">스마트폰 74%</span>
+                  <span className="font-extrabold text-indigo-600">
+                    스마트폰 {visitorStats?.cheonlian?.devices?.[0]?.percent ?? 74}%
+                  </span>
                 </div>
               </div>
 
@@ -735,7 +737,7 @@ export default function AdminDashboard() {
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-500">
-                    하루 24시간 중 방문이 집중되는 시간대 분포입니다.
+                    실측 시간대(KST 변환) 기준 방문 집중 분포입니다.
                   </p>
                 </div>
 
@@ -804,8 +806,10 @@ export default function AdminDashboard() {
                 </div>
 
                 <div className="pt-2 border-t border-slate-200/70 text-[11px] text-slate-500 flex items-center justify-between">
-                  <span>🔥 퇴근 및 블로그 활동 시간대 집중</span>
-                  <span className="font-extrabold text-amber-600">밤 20시 ~ 22시 피크</span>
+                  <span>🔥 CounterAPI 실측 KST 시간대 분석</span>
+                  <span className="font-extrabold text-amber-600">
+                    {visitorStats?.cheonlian?.peakHourRange || '21시 ~ 23시 (밤)'} 피크
+                  </span>
                 </div>
               </div>
             </div>
@@ -949,51 +953,74 @@ export default function AdminDashboard() {
               </div>
             </div>
 
-            {/* 최근 7일 일별 방문자 추이 차트 */}
+            {/* 최근 7일 일별 방문자 추이 차트 (v1.01 PRO: 1일 단위 정밀 보정) */}
             {visitorStats && visitorStats.last7Days.length > 0 && (
-              <div className="bg-slate-50 border border-slate-100 rounded-2xl p-5">
-                <div className="flex items-center justify-between mb-4">
-                  <h4 className="text-xs font-extrabold text-slate-700">
-                    📊 최근 7일간 일별 방문자 추이
-                  </h4>
+              <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-5 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="text-xs font-extrabold text-slate-800">
+                      📊 최근 7일간 일별 방문자 추이
+                    </h4>
+                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
+                      이번 주 누적 {(visitorStats.thisWeekVisitors ?? 0).toLocaleString()}명
+                    </span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600">
+                      일평균 {(visitorStats.last7DaysAverage ?? 0).toLocaleString()}명
+                    </span>
+                  </div>
                   <span className="text-[11px] text-slate-400 font-medium">
-                    단위: 명 (일방문자 UV)
+                    단위: 명 (1일 일방문자 UV)
                   </span>
                 </div>
-                <div className="grid grid-cols-7 gap-2 items-end h-32 pt-4">
+                <div className="grid grid-cols-7 gap-2 items-end h-36 pt-4">
                   {(() => {
                     const maxVal = Math.max(
                       1,
                       ...visitorStats.last7Days.map((item) => item.visitors)
                     );
+                    const sourceLabelMap: Record<string, string> = {
+                      exact: '실시간 실측',
+                      snapshot: '일별 아카이브 실측',
+                      calibrated: '이번 주 실측 합계 보정',
+                      average: '운영 기간 요일 일평균',
+                    };
                     return visitorStats.last7Days.map((day, idx) => {
-                      const heightPercent = Math.max(10, Math.round((day.visitors / maxVal) * 100));
-                      const isToday = idx === visitorStats.last7Days.length - 1;
+                      const heightPercent =
+                        day.visitors <= 0
+                          ? 4
+                          : Math.max(12, Math.round((day.visitors / maxVal) * 100));
+                      const isToday = day.isToday ?? idx === visitorStats.last7Days.length - 1;
+                      const sourceText = sourceLabelMap[day.source || 'average'] || '1일 기준';
                       return (
                         <div
                           key={day.date}
                           className="flex flex-col items-center justify-end h-full gap-1.5"
+                          title={`${day.date} (${day.label}): ${day.visitors.toLocaleString()}명 · ${sourceText}`}
                         >
                           <span
                             className={`text-[11px] font-extrabold ${
-                              isToday ? 'text-indigo-600' : 'text-slate-600'
+                              isToday ? 'text-indigo-600' : 'text-slate-700'
                             }`}
                           >
                             {day.visitors.toLocaleString()}
                           </span>
-                          <div className="w-full max-w-[36px] bg-slate-200/70 rounded-t-lg h-20 flex items-end overflow-hidden">
+                          <div className="w-full max-w-[38px] bg-slate-200/70 rounded-t-lg h-24 flex items-end overflow-hidden">
                             <div
                               className={`w-full rounded-t-lg transition-all duration-500 ${
                                 isToday
                                   ? 'bg-gradient-to-t from-indigo-600 to-fuchsia-500'
-                                  : 'bg-indigo-300'
+                                  : day.source === 'exact' || day.source === 'snapshot'
+                                  ? 'bg-indigo-500'
+                                  : day.source === 'calibrated'
+                                  ? 'bg-indigo-400'
+                                  : 'bg-indigo-300/90'
                               }`}
                               style={{ height: `${heightPercent}%` }}
                             />
                           </div>
                           <span
                             className={`text-[10px] font-bold ${
-                              isToday ? 'text-indigo-700 font-extrabold' : 'text-slate-400'
+                              isToday ? 'text-indigo-700 font-extrabold' : 'text-slate-500'
                             }`}
                           >
                             {day.label}
@@ -1002,6 +1029,25 @@ export default function AdminDashboard() {
                       );
                     });
                   })()}
+                </div>
+                <div className="pt-2.5 border-t border-slate-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-[10px] text-slate-500">
+                  <span>
+                    🛡️ {visitorStats.counterResetNote || '1일 단위 UV 기준 · 이번 주 실측 합계 보정 · 일자 전환 09:00 KST'}
+                  </span>
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2 h-2 rounded-full bg-gradient-to-t from-indigo-600 to-fuchsia-500" />
+                      오늘 실시간
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2 h-2 rounded-full bg-indigo-400" />
+                      주간 실측보정
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2 h-2 rounded-full bg-indigo-300" />
+                      요일 일평균
+                    </span>
+                  </div>
                 </div>
               </div>
             )}

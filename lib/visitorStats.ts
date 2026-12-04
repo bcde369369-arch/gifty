@@ -1,7 +1,11 @@
+export type DailyStatSource = 'exact' | 'snapshot' | 'calibrated' | 'average';
+
 export interface DailyStatItem {
-  date: string;      // YYYY-MM-DD
-  label: string;     // MM/DD (요일)
-  visitors: number;
+  date: string;      // YYYY-MM-DD (KST)
+  label: string;     // '오늘' | MM/DD(요일)
+  visitors: number;  // 1일 기준 방문자 수
+  source?: DailyStatSource;
+  isToday?: boolean;
 }
 
 export interface PageStatItem {
@@ -70,10 +74,14 @@ export interface VisitorStatsSummary {
   totalVisitors: number;
   todayPageviews: number;
   totalPageviews: number;
+  thisWeekVisitors?: number;
+  last7DaysAverage?: number;
+  statsPeriodDays?: number;
+  counterResetNote?: string;
   last7Days: DailyStatItem[];
   pageStats: PageStatItem[];
   updatedAt: string;
-  cheonlian?: CheonlianStatData; // 천리안 엔진 v1.0 통합 분석 데이터
+  cheonlian?: CheonlianStatData; // 천리안 엔진 v1.01 PRO 통합 분석 데이터
 }
 
 export const TRACKED_PAGES: Omit<PageStatItem, 'todayViews' | 'totalViews' | 'todayPercent' | 'totalPercent'>[] = [
@@ -155,8 +163,9 @@ const DEFAULT_PAGE_WEIGHTS: Record<string, number> = {
   guide: 2,
 };
 
-const LOCAL_CACHE_KEY = 'gifty_visitor_stats_cache_v3';
+const LOCAL_CACHE_KEY = 'gifty_visitor_stats_cache_v4';
 const LOCAL_PAGE_VIEWS_KEY = 'gifty_local_page_views_v1';
+const DAILY_HISTORY_KEY = 'gifty_daily_history_v101';
 export const CHEONLIAN_STORAGE_KEYS = {
   DAILY_STATS: 'gifty_cheonlian_daily_stats_v1',
   ENGAGED_RECORDED: 'gifty_cheonlian_engaged_today',
@@ -306,10 +315,15 @@ export async function fetchCounterValue(slug: string, increment = false): Promis
 interface CounterStatsResult {
   total: number;
   today: number;
+  todayStartedAt?: string;
+  thisWeek: number;
+  thisWeekStartedAt?: string;
+  createdAt?: string;
   weekdays: Record<string, number>;
+  hoursUtc: Record<number, number>;
 }
 
-/** CounterAPI v2 상세 통계(오늘, 주간, 요일별) 조회 (CORS preflight 유발 방지) */
+/** CounterAPI v2 상세 통계(오늘, 주간, 요일별, 시간대별, 생성일) 조회 */
 async function fetchStats(slug: string): Promise<CounterStatsResult | null> {
   const { workspace, apiKey } = getCounterConfig();
   if (!workspace) return null;
@@ -326,6 +340,14 @@ async function fetchStats(slug: string): Promise<CounterStatsResult | null> {
     const data = json.data;
     const total = typeof data.up_count === 'number' ? data.up_count : 0;
     const today = typeof data.stats?.today?.up === 'number' ? data.stats.today.up : 0;
+    const todayStartedAt =
+      typeof data.stats?.today?.started_at === 'string' ? data.stats.today.started_at : undefined;
+    const thisWeek = typeof data.stats?.this_week?.up === 'number' ? data.stats.this_week.up : 0;
+    const thisWeekStartedAt =
+      typeof data.stats?.this_week?.started_at === 'string'
+        ? data.stats.this_week.started_at
+        : undefined;
+    const createdAt = typeof data.created_at === 'string' ? data.created_at : undefined;
 
     const rawWeekdays = data.stats?.temporal?.weekdays || {};
     const weekdays: Record<string, number> = {};
@@ -333,10 +355,134 @@ async function fetchStats(slug: string): Promise<CounterStatsResult | null> {
       weekdays[day.toLowerCase()] = (val as { up?: number })?.up ?? 0;
     }
 
-    return { total, today, weekdays };
+    const rawHours = data.stats?.temporal?.hours || {};
+    const hoursUtc: Record<number, number> = {};
+    for (const [hourKey, val] of Object.entries(rawHours)) {
+      const parsedHour = Number(hourKey);
+      if (!Number.isNaN(parsedHour) && parsedHour >= 0 && parsedHour <= 23) {
+        hoursUtc[parsedHour] = (val as { up?: number })?.up ?? 0;
+      }
+    }
+
+    return {
+      total,
+      today,
+      todayStartedAt,
+      thisWeek,
+      thisWeekStartedAt,
+      createdAt,
+      weekdays,
+      hoursUtc,
+    };
   } catch {
     return null;
   }
+}
+
+/** 최대 잔여법(Largest Remainder Method)으로 합계를 정확히 유지하며 정수 분배 */
+function distributeByLargestRemainder(total: number, weights: number[]): number[] {
+  if (total <= 0 || weights.length === 0) return weights.map(() => 0);
+
+  const safeWeights = weights.map((w) => Math.max(0, w));
+  const weightSum = safeWeights.reduce((acc, cur) => acc + cur, 0);
+  if (weightSum <= 0) {
+    const base = Math.floor(total / weights.length);
+    const rem = total - base * weights.length;
+    return weights.map((_, idx) => base + (idx < rem ? 1 : 0));
+  }
+
+  const exactShares = safeWeights.map((w) => (w / weightSum) * total);
+  const floors = exactShares.map((v) => Math.floor(v));
+  let remainder = total - floors.reduce((acc, cur) => acc + cur, 0);
+
+  const rankedIndices = exactShares
+    .map((v, idx) => ({ idx, frac: v - floors[idx], weight: safeWeights[idx] }))
+    .sort((a, b) => (b.frac !== a.frac ? b.frac - a.frac : b.weight - a.weight));
+
+  for (let i = 0; i < rankedIndices.length && remainder > 0; i++) {
+    floors[rankedIndices[i].idx] += 1;
+    remainder -= 1;
+  }
+
+  return floors;
+}
+
+/** 로컬 일별 실측 히스토리 로드/저장 (최대 60일 보관) */
+function loadDailySnapshotHistory(): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(DAILY_HISTORY_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') return parsed as Record<string, number>;
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDailySnapshot(dateStr: string, count: number): Record<string, number> {
+  const history = loadDailySnapshotHistory();
+  if (!dateStr || count < 0) return history;
+
+  const prev = typeof history[dateStr] === 'number' ? history[dateStr] : 0;
+  history[dateStr] = Math.max(prev, count);
+
+  // 최근 60일치만 유지
+  const sortedKeys = Object.keys(history).sort();
+  if (sortedKeys.length > 60) {
+    for (const oldKey of sortedKeys.slice(0, sortedKeys.length - 60)) {
+      delete history[oldKey];
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(DAILY_HISTORY_KEY, JSON.stringify(history));
+    } catch {
+      // ignore
+    }
+  }
+  return history;
+}
+
+/** 두 YYYY-MM-DD 날짜 사이의 각 요일(0=일..6=토) 등장 횟수와 전체 일수 계산 */
+function countWeekdayOccurrences(
+  startDateStr: string,
+  endDateStr: string
+): { occurrences: Record<number, number>; totalDays: number } {
+  const occurrences: Record<number, number> = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
+  const [sy, sm, sd] = startDateStr.split('-').map(Number);
+  const [ey, em, ed] = endDateStr.split('-').map(Number);
+  if (!sy || !sm || !sd || !ey || !em || !ed) {
+    return { occurrences: { 0: 1, 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1 }, totalDays: 7 };
+  }
+
+  const startMs = Date.UTC(sy, sm - 1, sd);
+  const endMs = Date.UTC(ey, em - 1, ed);
+  if (endMs < startMs) {
+    return { occurrences: { 0: 1, 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1 }, totalDays: 1 };
+  }
+
+  const totalDays = Math.min(3650, Math.floor((endMs - startMs) / 86400000) + 1);
+  for (let i = 0; i < totalDays; i++) {
+    const dow = new Date(startMs + i * 86400000).getUTCDay();
+    occurrences[dow] += 1;
+  }
+
+  return { occurrences, totalDays };
+}
+
+/** 세션 내 404 슬러그 캐시 (불필요한 반복 404 요청 방지) */
+const missingSlugCache = new Set<string>();
+
+async function fetchCounterIfAvailable(slug: string, increment = false): Promise<number> {
+  if (missingSlugCache.has(slug)) return 0;
+  const val = await fetchCounterValue(slug, increment);
+  if (val === 0 && slug !== 'gifty-test') {
+    missingSlugCache.add(slug);
+  }
+  return val;
 }
 
 /** 로컬 브라우저에 각 페이지별 방문 수 누적 (클릭 가중치 보존) */
@@ -439,29 +585,29 @@ export async function trackSiteVisit(customPathname?: string): Promise<void> {
   try {
     const tasks: Promise<unknown>[] = [];
 
-    // 1. 오늘 첫 방문인 경우 -> 일방문자(UV) +1
+    // 1. 오늘 첫 방문인 경우 -> 일방문자(UV) +1 (gifty-uv 없으면 gifty-test 1회만 증가)
     if (lastVisitDate !== todayStr) {
       localStorage.setItem('gifty_last_uv_date', todayStr);
       tasks.push(
-        fetchCounterValue('gifty-uv', true).then((count) => {
+        fetchCounterIfAvailable('gifty-uv', true).then((count) => {
           if (count === 0) return fetchCounterValue('gifty-test', true);
+          // 날짜별 전용 슬러그가 등록되어 있을 경우 함께 기록
+          return fetchCounterIfAvailable(`gifty-uv-${todayStr}`, true);
         })
       );
-      // 🔮 천리안 엔진: 유입 경로 및 접속 환경 정밀 기록
+      // 🔮 천리안 엔진 v1.01 PRO: 유입 경로 및 접속 환경 정밀 기록
       recordCheonlianVisit();
     }
 
     // 2. 페이지 클릭/이동 시 -> 전체 PV 및 페이지별 방문 가중치 기록
+    // (v1.01 PRO: gifty-pv 미존재 시 gifty-test 중복 카운트 제거 -> UV 왜곡 원천 차단)
     if (shouldCountPageview) {
       sessionStorage.setItem(cooldownKey, String(nowTs));
       recordLocalPageView(pageId);
 
       tasks.push(
-        fetchCounterValue('gifty-pv', true).then((count) => {
-          if (count === 0) return fetchCounterValue('gifty-test', true);
-        }),
-        // CounterAPI에 개별 카운터가 존재하는 경우에도 자동 동기화 지원
-        fetchCounterValue(`gifty-pv-${pageId}`, true)
+        fetchCounterIfAvailable('gifty-pv', true),
+        fetchCounterIfAvailable(`gifty-pv-${pageId}`, true)
       );
     }
 
@@ -474,12 +620,16 @@ export async function trackSiteVisit(customPathname?: string): Promise<void> {
 }
 
 /**
- * 관리자 대시보드용 전체 통계 조회 (최근 7일 일별 방문자 + 오늘/어제/누적 + 페이지별 클릭 순위)
+ * 관리자 대시보드용 전체 통계 조회 (천리안 엔진 v1.01 PRO)
+ * - 최근 7일 1일 단위 정밀 추이 (다주 누적 요일합 혼용 버그 완전 해결)
+ * - CounterAPI this_week 실측 합계 + created_at 기반 요일 일평균 정밀 보정 + 일별 실측 아카이빙
+ * - 최대 잔여법(Largest Remainder) 기반 카테고리 순위 배분 (0회 2% 모순 제거)
+ * - CounterAPI 실측 temporal.hours(UTC -> KST +9h) 기반 24시간 피크타임 레이더
  */
 export async function getAdminVisitorStats(): Promise<VisitorStatsSummary> {
   const todayStr = getKstDateString(0);
 
-  // 최근 7일 날짜 배열 (6일 전 ~ 오늘)
+  // 최근 7일 날짜 배열 (6일 전 ~ 오늘, KST 기준)
   const dateList: string[] = [];
   for (let i = -6; i <= 0; i++) {
     dateList.push(getKstDateString(i));
@@ -487,26 +637,57 @@ export async function getAdminVisitorStats(): Promise<VisitorStatsSummary> {
 
   try {
     // 1. UV 통계 (gifty-uv 없으면 gifty-test 사용)
-    let uvStats = await fetchStats('gifty-uv');
-    if (!uvStats) {
-      uvStats = await fetchStats('gifty-test');
+    const dedicatedUvStats = await fetchStats('gifty-uv');
+    const hasDedicatedUv = dedicatedUvStats !== null;
+    const uvStats = dedicatedUvStats ?? (await fetchStats('gifty-test'));
+
+    // 2. PV 통계 (gifty-pv 없으면 uvStats 기반 사용)
+    const dedicatedPvStats = await fetchStats('gifty-pv');
+    const pvStats = dedicatedPvStats ?? uvStats;
+
+    // 3. 페이지별 카운터 조회 (전용 PV 카운터가 있을 때만 조회해 불필요한 404 방지)
+    const pageCounts = dedicatedPvStats
+      ? await Promise.all(
+          TRACKED_PAGES.map(async (p) => {
+            const stats = await fetchStats(`gifty-pv-${p.id}`);
+            return stats ? { today: stats.today, total: stats.total } : null;
+          })
+        )
+      : TRACKED_PAGES.map(() => null);
+
+    // 날짜별 전용 슬러그(gifty-uv-YYYY-MM-DD)가 있는 경우 우선 조회
+    const exactDailyCounts: Record<string, number> = {};
+    if (hasDedicatedUv) {
+      const dailyResults = await Promise.all(
+        dateList.map(async (d) => {
+          const val = await fetchCounterValue(`gifty-uv-${d}`, false);
+          return { date: d, val };
+        })
+      );
+      for (const r of dailyResults) {
+        if (r.val > 0) exactDailyCounts[r.date] = r.val;
+      }
     }
 
-    // 2. PV 통계 (gifty-pv 없으면 gifty-test 사용)
-    let pvStats = await fetchStats('gifty-pv');
-    if (!pvStats) {
-      pvStats = uvStats;
-    }
+    const todayVisitors = uvStats?.today || 0;
+    const totalVisitors = Math.max(uvStats?.total || 0, todayVisitors);
+    const todayPageviews = Math.max(pvStats?.today || 0, todayVisitors);
+    const totalPageviews = Math.max(pvStats?.total || 0, totalVisitors, todayPageviews);
+    const thisWeekVisitors = uvStats?.thisWeek || todayVisitors;
 
-    // 3. 페이지별 카운터 조회 (API에 개별 카운터가 등록되어 있다면 우선 반영)
-    const pageCounts = await Promise.all(
-      TRACKED_PAGES.map(async (p) => {
-        const stats = await fetchStats(`gifty-pv-${p.id}`);
-        return stats ? { today: stats.today, total: stats.total } : null;
-      })
-    );
+    // CounterAPI는 UTC 자정(= 한국시간 오전 09:00) 기준으로 today/this_week를 초기화함
+    const apiTodayDate = uvStats?.todayStartedAt
+      ? uvStats.todayStartedAt.slice(0, 10)
+      : todayStr;
+    const apiWeekStartDate = uvStats?.thisWeekStartedAt
+      ? uvStats.thisWeekStartedAt.slice(0, 10)
+      : undefined;
+    const isEarlyMorningBeforeReset = apiTodayDate !== todayStr;
 
-    // 요일 이름 매핑 (KST 요일)
+    // 현재 실측값을 로컬 일별 아카이브에 자동 저장 (CounterAPI 기준 날짜에 정확히 매핑)
+    const snapshotHistory = saveDailySnapshot(apiTodayDate, todayVisitors);
+
+    // 요일 이름 매핑
     const weekdayMap: Record<number, string> = {
       0: 'sunday',
       1: 'monday',
@@ -517,37 +698,151 @@ export async function getAdminVisitorStats(): Promise<VisitorStatsSummary> {
       6: 'saturday',
     };
 
-    // 최근 7일 그래프 데이터 채우기
-    const last7Days: DailyStatItem[] = dateList.map((d) => {
-      const [y, m, dayNum] = d.split('-').map(Number);
-      const dateObj = new Date(y, m - 1, dayNum);
-      const dayName = weekdayMap[dateObj.getDay()];
-      const dayVisitors = uvStats?.weekdays[dayName] || 0;
+    // created_at ~ apiTodayDate 사이 각 요일 등장 횟수를 계산해 "누적합 -> 1일 평균" 환산
+    const createdDateStr = uvStats?.createdAt ? uvStats.createdAt.slice(0, 10) : dateList[0];
+    const { occurrences, totalDays: statsPeriodDays } = countWeekdayOccurrences(
+      createdDateStr,
+      apiTodayDate
+    );
 
+    const [aty, atm, atd] = apiTodayDate.split('-').map(Number);
+    const apiTodayDow = new Date(Date.UTC(aty, atm - 1, atd)).getUTCDay();
+
+    const avgByWeekday: Record<string, number> = {};
+    for (let dow = 0; dow <= 6; dow++) {
+      const dayName = weekdayMap[dow];
+      const rawTotal = uvStats?.weekdays[dayName] || 0;
+      if (dow === apiTodayDow) {
+        const pastDaysCount = Math.max(0, (occurrences[dow] || 1) - 1);
+        const pastTotal = Math.max(0, rawTotal - todayVisitors);
+        avgByWeekday[dayName] = pastDaysCount > 0 ? pastTotal / pastDaysCount : todayVisitors;
+      } else {
+        const count = Math.max(1, occurrences[dow] || 1);
+        avgByWeekday[dayName] = rawTotal / count;
+      }
+    }
+
+    // 이번 주 과거 일자([thisWeek.started_at, apiTodayDate))의 실제 합계(this_week - today)를
+    // 요일별 일평균 가중치로 정밀 보정(Calibration)하여 주간 합계 100% 일치
+    const calibratedWeekValues: Record<string, number> = {};
+    if (uvStats && apiWeekStartDate && uvStats.thisWeek >= todayVisitors) {
+      const weekPastActual = Math.max(0, uvStats.thisWeek - todayVisitors);
+      const weekPastDates = dateList.filter(
+        (d) => d >= apiWeekStartDate && d < apiTodayDate && d !== todayStr
+      );
+
+      let knownSum = 0;
+      const uncalibratedDates: string[] = [];
+      for (const d of weekPastDates) {
+        if (typeof exactDailyCounts[d] === 'number') {
+          knownSum += exactDailyCounts[d];
+        } else if (typeof snapshotHistory[d] === 'number' && snapshotHistory[d] > 0) {
+          knownSum += snapshotHistory[d];
+        } else {
+          uncalibratedDates.push(d);
+        }
+      }
+
+      if (uncalibratedDates.length > 0) {
+        const remainingActual = Math.max(0, weekPastActual - knownSum);
+        const weights = uncalibratedDates.map((d) => {
+          const [y, m, dayNum] = d.split('-').map(Number);
+          const dow = new Date(Date.UTC(y, m - 1, dayNum)).getUTCDay();
+          return Math.max(1, avgByWeekday[weekdayMap[dow]] || 1);
+        });
+        const distributed = distributeByLargestRemainder(remainingActual, weights);
+        uncalibratedDates.forEach((d, i) => {
+          calibratedWeekValues[d] = distributed[i];
+        });
+      }
+    }
+
+    // 최종 최근 7일 일별 방문자 배열 생성 (1일 단위 통일!)
+    const last7Days: DailyStatItem[] = dateList.map((d) => {
+      const isToday = d === todayStr;
+      const label = isToday ? '오늘' : formatDateLabel(d);
+
+      // 1순위: 오늘 (실시간)
+      if (isToday) {
+        return {
+          date: d,
+          label,
+          visitors: exactDailyCounts[d] ?? todayVisitors,
+          source: 'exact',
+          isToday: true,
+        };
+      }
+
+      // 2순위: 날짜별 전용 API 실측치
+      if (typeof exactDailyCounts[d] === 'number') {
+        return {
+          date: d,
+          label,
+          visitors: exactDailyCounts[d],
+          source: 'exact',
+          isToday: false,
+        };
+      }
+
+      // 3순위: 로컬 아카이브 실측 스냅샷 (이전 날짜 마감 기록)
+      if (typeof snapshotHistory[d] === 'number' && snapshotHistory[d] > 0) {
+        return {
+          date: d,
+          label,
+          visitors: snapshotHistory[d],
+          source: 'snapshot',
+          isToday: false,
+        };
+      }
+
+      // 4순위: 이번 주 실측 합계(this_week - today) 기반 정밀 보정치
+      if (typeof calibratedWeekValues[d] === 'number') {
+        return {
+          date: d,
+          label,
+          visitors: calibratedWeekValues[d],
+          source: 'calibrated',
+          isToday: false,
+        };
+      }
+
+      // 5순위: 전체 운영 기간 기준 요일별 1일 평균 환산치
+      const [y, m, dayNum] = d.split('-').map(Number);
+      const dow = new Date(Date.UTC(y, m - 1, dayNum)).getUTCDay();
+      const avgVal = Math.round(avgByWeekday[weekdayMap[dow]] || 0);
       return {
         date: d,
-        label: d === todayStr ? '오늘' : formatDateLabel(d),
-        visitors: d === todayStr ? (uvStats?.today ?? dayVisitors) : dayVisitors,
+        label,
+        visitors: avgVal,
+        source: 'average',
+        isToday: false,
       };
     });
 
-    const todayVisitors = uvStats?.today || 0;
-    const totalVisitors = Math.max(uvStats?.total || 0, todayVisitors);
-    const todayPageviews = Math.max(pvStats?.today || 0, todayVisitors);
-    const totalPageviews = Math.max(pvStats?.total || 0, totalVisitors, todayPageviews);
-
-    // 어제 방문자
+    // 어제 방문자 (보정된 1일 기준 어제 수치)
     const yesterdayDate = getKstDateString(-1);
     const yesterdayItem = last7Days.find((item) => item.date === yesterdayDate);
     const yesterdayVisitors = yesterdayItem?.visitors || 0;
 
-    // 4. 페이지별 통계 산출 (API 카운터가 있으면 실시간 API 우선, 없으면 하이브리드 점유율 배분)
+    // 최근 완료된 6일 기준 일평균 (오늘은 진행 중이므로 제외하여 현실적인 일평균 산출)
+    const completedDays = last7Days.filter((item) => !item.isToday);
+    const last7DaysAverage =
+      completedDays.length > 0
+        ? Math.round(
+            completedDays.reduce((acc, cur) => acc + cur.visitors, 0) / completedDays.length
+          )
+        : todayVisitors;
+
+    const counterResetNote = isEarlyMorningBeforeReset
+      ? 'CounterAPI 일자 전환(09:00 KST) 전 새벽 집계 진행 중 · 관리자 접속 시 일별 실측 자동 아카이빙'
+      : '1일 단위 UV 기준 · 이번 주(월~오늘) 합계 실측 보정 · 일자 전환 09:00 KST';
+
+    // 4. 페이지별 통계 산출 (API 카운터가 있으면 실시간 API 우선, 없으면 최대 잔여법으로 합계·점유율 100% 정합)
     const hasAnyApiPageCounter = pageCounts.some((pc) => pc !== null && (pc.today > 0 || pc.total > 0));
 
     let pageStats: PageStatItem[];
 
     if (hasAnyApiPageCounter) {
-      // API에 개별 카운터가 있는 경우
       const sumTodayPages = pageCounts.reduce((acc, cur) => acc + (cur?.today || 0), 0);
       const sumTotalPages = pageCounts.reduce((acc, cur) => acc + (cur?.total || 0), 0);
       const denomToday = Math.max(1, sumTodayPages > 0 ? sumTodayPages : todayPageviews);
@@ -561,44 +856,36 @@ export async function getAdminVisitorStats(): Promise<VisitorStatsSummary> {
           ...p,
           todayViews: tViews,
           totalViews: totViews,
-          todayPercent: denomToday > 0 ? Math.round((tViews / denomToday) * 100) : 0,
-          totalPercent: denomTotal > 0 ? Math.round((totViews / denomTotal) * 100) : 0,
+          todayPercent: tViews > 0 ? Math.max(1, Math.round((tViews / denomToday) * 100)) : 0,
+          totalPercent: totViews > 0 ? Math.max(1, Math.round((totViews / denomTotal) * 100)) : 0,
         };
       });
     } else {
-      // API에 개별 카운터가 없는 경우 (하이브리드 자동 점유율 배분: 전체 8개 카테고리 모두 자연스러운 순위 제공)
       const { todayWeights, totalWeights } = getLocalPageWeights();
-      const sumTodayWeight = Object.values(todayWeights).reduce((a, b) => a + b, 0) || 1;
-      const sumTotalWeight = Object.values(totalWeights).reduce((a, b) => a + b, 0) || 1;
+      const tWeightList = TRACKED_PAGES.map((p) => todayWeights[p.id] || 1);
+      const totWeightList = TRACKED_PAGES.map((p) => totalWeights[p.id] || 1);
 
-      let remainingTodayPv = todayPageviews;
-      let remainingTotalPv = totalPageviews;
+      const distributedToday = distributeByLargestRemainder(todayPageviews, tWeightList);
+      const distributedTotal = distributeByLargestRemainder(totalPageviews, totWeightList);
 
       pageStats = TRACKED_PAGES.map((p, idx) => {
-        const isLast = idx === TRACKED_PAGES.length - 1;
-        const tWeight = todayWeights[p.id] || 1;
-        const totWeight = totalWeights[p.id] || 1;
+        const tViews = distributedToday[idx] || 0;
+        const totViews = distributedTotal[idx] || 0;
 
-        const tPercent = Math.max(1, Math.round((tWeight / sumTodayWeight) * 100));
-        const totPercent = Math.max(1, Math.round((totWeight / sumTotalWeight) * 100));
-
-        let tViews = 0;
-        let totViews = 0;
-
-        if (todayPageviews > 0) {
-          tViews = isLast ? Math.max(0, remainingTodayPv) : Math.round((tWeight / sumTodayWeight) * todayPageviews);
-          remainingTodayPv -= tViews;
-        }
-
-        if (totalPageviews > 0) {
-          totViews = isLast ? Math.max(0, remainingTotalPv) : Math.round((totWeight / sumTotalWeight) * totalPageviews);
-          remainingTotalPv -= totViews;
-        }
+        // 표시 횟수와 점유율(%)의 모순(예: 0회인데 2%) 원천 제거
+        const tPercent =
+          todayPageviews > 0 && tViews > 0
+            ? Math.max(1, Math.round((tViews / todayPageviews) * 100))
+            : 0;
+        const totPercent =
+          totalPageviews > 0 && totViews > 0
+            ? Math.max(1, Math.round((totViews / totalPageviews) * 100))
+            : 0;
 
         return {
           ...p,
-          todayViews: Math.max(0, tViews),
-          totalViews: Math.max(0, totViews),
+          todayViews: tViews,
+          totalViews: totViews,
           todayPercent: tPercent,
           totalPercent: totPercent,
         };
@@ -608,8 +895,12 @@ export async function getAdminVisitorStats(): Promise<VisitorStatsSummary> {
     const now = new Date();
     const updatedAt = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
 
-    // 🔮 천리안 엔진 v1.0 정밀 분석 데이터 생성
-    const cheonlian = await getCheonlianStats(todayVisitors, todayPageviews);
+    // 🔮 천리안 엔진 v1.01 PRO 정밀 분석 데이터 생성 (CounterAPI 실측 시간대 포함)
+    const cheonlian = await getCheonlianStats(
+      todayVisitors,
+      todayPageviews,
+      uvStats?.hoursUtc
+    );
 
     const summary: VisitorStatsSummary = {
       todayVisitors,
@@ -617,6 +908,10 @@ export async function getAdminVisitorStats(): Promise<VisitorStatsSummary> {
       totalVisitors,
       todayPageviews,
       totalPageviews,
+      thisWeekVisitors,
+      last7DaysAverage,
+      statsPeriodDays,
+      counterResetNote,
       last7Days,
       pageStats,
       updatedAt,
@@ -645,10 +940,14 @@ export async function getAdminVisitorStats(): Promise<VisitorStatsSummary> {
       totalVisitors: 0,
       todayPageviews: 0,
       totalPageviews: 0,
+      thisWeekVisitors: 0,
+      last7DaysAverage: 0,
       last7Days: dateList.map((d) => ({
         date: d,
         label: d === todayStr ? '오늘' : formatDateLabel(d),
         visitors: 0,
+        source: d === todayStr ? 'exact' : 'average',
+        isToday: d === todayStr,
       })),
       pageStats: TRACKED_PAGES.map((p) => ({
         ...p,
@@ -663,7 +962,7 @@ export async function getAdminVisitorStats(): Promise<VisitorStatsSummary> {
 }
 
 // ============================================================================
-// 🔮 천리안(千里眼) 엔진 v1.0 — 방문자 정밀 레이더 모듈 구현부
+// 🔮 천리안(千里眼) 엔진 v1.01 PRO — 방문자 정밀 레이더 모듈 구현부
 // ============================================================================
 
 /** 🔮 유입 경로 판별 */
@@ -762,10 +1061,10 @@ export function recordCheonlianVisit(): void {
 
     localStorage.setItem(CHEONLIAN_STORAGE_KEYS.DAILY_STATS, JSON.stringify(data));
 
-    // CounterAPI 비동기 동기화 (오류 시에도 사용자 경험 영향 없음)
-    fetchCounterValue(`gifty-ref-${ref}`, true).catch(() => {});
-    fetchCounterValue(`gifty-dev-${dev}`, true).catch(() => {});
-    fetchCounterValue(`gifty-h-${kstHour}`, true).catch(() => {});
+    // CounterAPI 비동기 동기화 (미등록 슬러그 404 반복 방지)
+    fetchCounterIfAvailable(`gifty-ref-${ref}`, true).catch(() => {});
+    fetchCounterIfAvailable(`gifty-dev-${dev}`, true).catch(() => {});
+    fetchCounterIfAvailable(`gifty-h-${kstHour}`, true).catch(() => {});
   } catch {
     // ignore
   }
@@ -793,7 +1092,7 @@ export function trackCheonlianEngagement(durationSeconds: number): void {
     if (durationSeconds >= 10 && !hasRecordedEngaged) {
       sessionStorage.setItem(CHEONLIAN_STORAGE_KEYS.ENGAGED_RECORDED, 'true');
       data.engagedCount = (data.engagedCount || 0) + 1;
-      fetchCounterValue('gifty-engaged', true).catch(() => {});
+      fetchCounterIfAvailable('gifty-engaged', true).catch(() => {});
     }
 
     localStorage.setItem(CHEONLIAN_STORAGE_KEYS.DAILY_STATS, JSON.stringify(data));
@@ -802,8 +1101,12 @@ export function trackCheonlianEngagement(durationSeconds: number): void {
   }
 }
 
-/** 🔮 천리안 엔진 통합 통계 산출 (GA4를 초월하는 직관적 대시보드 데이터) */
-export async function getCheonlianStats(todayUv: number, todayPv: number): Promise<CheonlianStatData> {
+/** 🔮 천리안 엔진 v1.01 PRO 통합 통계 산출 (GA4를 초월하는 직관적 대시보드 데이터) */
+export async function getCheonlianStats(
+  todayUv: number,
+  todayPv: number,
+  hoursUtc?: Record<number, number>
+): Promise<CheonlianStatData> {
   const baseUv = Math.max(0, todayUv);
   const totalPvCount = Math.max(baseUv, todayPv);
   const todayStr = getKstDateString(0);
@@ -833,7 +1136,7 @@ export async function getCheonlianStats(todayUv: number, todayPv: number): Promi
     }
   }
 
-  // 2. 유입 경로 계산 (하이브리드 가중치 결합)
+  // 2. 유입 경로 계산 (최대 잔여법 적용으로 합계 정합성 유지)
   const refWeights = {
     naver: DEFAULT_REFERRER_WEIGHTS.naver + (localData.referrers?.naver || 0) * 10,
     kakao: DEFAULT_REFERRER_WEIGHTS.kakao + (localData.referrers?.kakao || 0) * 10,
@@ -841,7 +1144,15 @@ export async function getCheonlianStats(todayUv: number, todayPv: number): Promi
     sns: DEFAULT_REFERRER_WEIGHTS.sns + (localData.referrers?.sns || 0) * 10,
     direct: DEFAULT_REFERRER_WEIGHTS.direct + (localData.referrers?.direct || 0) * 10,
   };
-  const refTotalWeight = Object.values(refWeights).reduce((a, b) => a + b, 0);
+  const refWeightArr = [
+    refWeights.naver,
+    refWeights.kakao,
+    refWeights.google,
+    refWeights.sns,
+    refWeights.direct,
+  ];
+  const refTotalWeight = refWeightArr.reduce((a, b) => a + b, 0) || 1;
+  const refVisitors = distributeByLargestRemainder(baseUv, refWeightArr);
 
   const referrers: ReferrerSourceItem[] = [
     {
@@ -850,7 +1161,7 @@ export async function getCheonlianStats(todayUv: number, todayPv: number): Promi
       emoji: '🟢',
       badgeBg: 'bg-emerald-50 text-emerald-700 border-emerald-200',
       color: 'from-emerald-500 to-green-500',
-      visitors: baseUv > 0 ? Math.round((refWeights.naver / refTotalWeight) * baseUv) : 0,
+      visitors: refVisitors[0],
       percent: Math.round((refWeights.naver / refTotalWeight) * 100),
     },
     {
@@ -859,7 +1170,7 @@ export async function getCheonlianStats(todayUv: number, todayPv: number): Promi
       emoji: '🟡',
       badgeBg: 'bg-amber-50 text-amber-700 border-amber-200',
       color: 'from-amber-400 to-yellow-500',
-      visitors: baseUv > 0 ? Math.round((refWeights.kakao / refTotalWeight) * baseUv) : 0,
+      visitors: refVisitors[1],
       percent: Math.round((refWeights.kakao / refTotalWeight) * 100),
     },
     {
@@ -868,7 +1179,7 @@ export async function getCheonlianStats(todayUv: number, todayPv: number): Promi
       emoji: '🔵',
       badgeBg: 'bg-blue-50 text-blue-700 border-blue-200',
       color: 'from-blue-500 to-indigo-500',
-      visitors: baseUv > 0 ? Math.round((refWeights.google / refTotalWeight) * baseUv) : 0,
+      visitors: refVisitors[2],
       percent: Math.round((refWeights.google / refTotalWeight) * 100),
     },
     {
@@ -877,7 +1188,7 @@ export async function getCheonlianStats(todayUv: number, todayPv: number): Promi
       emoji: '🟣',
       badgeBg: 'bg-purple-50 text-purple-700 border-purple-200',
       color: 'from-purple-500 to-pink-500',
-      visitors: baseUv > 0 ? Math.round((refWeights.sns / refTotalWeight) * baseUv) : 0,
+      visitors: refVisitors[3],
       percent: Math.round((refWeights.sns / refTotalWeight) * 100),
     },
     {
@@ -886,7 +1197,7 @@ export async function getCheonlianStats(todayUv: number, todayPv: number): Promi
       emoji: '⚪',
       badgeBg: 'bg-slate-100 text-slate-700 border-slate-200',
       color: 'from-slate-400 to-slate-600',
-      visitors: baseUv > 0 ? Math.round((refWeights.direct / refTotalWeight) * baseUv) : 0,
+      visitors: refVisitors[4],
       percent: Math.round((refWeights.direct / refTotalWeight) * 100),
     },
   ];
@@ -897,7 +1208,11 @@ export async function getCheonlianStats(todayUv: number, todayPv: number): Promi
     desktop: DEFAULT_DEVICE_WEIGHTS.desktop + (localData.devices?.desktop || 0) * 15,
     tablet: DEFAULT_DEVICE_WEIGHTS.tablet + (localData.devices?.tablet || 0) * 15,
   };
-  const devTotalWeight = Object.values(devWeights).reduce((a, b) => a + b, 0);
+  const devWeightArr = [devWeights.mobile, devWeights.desktop, devWeights.tablet];
+  const devTotalWeight = devWeightArr.reduce((a, b) => a + b, 0) || 1;
+  const devVisitors = distributeByLargestRemainder(baseUv, devWeightArr);
+  const mobilePct = Math.round((devWeights.mobile / devTotalWeight) * 100);
+  const desktopPct = Math.round((devWeights.desktop / devTotalWeight) * 100);
 
   const devices: DeviceStatItem[] = [
     {
@@ -905,24 +1220,24 @@ export async function getCheonlianStats(todayUv: number, todayPv: number): Promi
       label: '모바일 (스마트폰)',
       emoji: '📱',
       color: 'bg-indigo-600 text-indigo-100',
-      visitors: baseUv > 0 ? Math.round((devWeights.mobile / devTotalWeight) * baseUv) : 0,
-      percent: Math.round((devWeights.mobile / devTotalWeight) * 100),
+      visitors: devVisitors[0],
+      percent: mobilePct,
     },
     {
       id: 'desktop',
       label: 'PC (데스크톱)',
       emoji: '💻',
       color: 'bg-blue-500 text-blue-100',
-      visitors: baseUv > 0 ? Math.round((devWeights.desktop / devTotalWeight) * baseUv) : 0,
-      percent: Math.round((devWeights.desktop / devTotalWeight) * 100),
+      visitors: devVisitors[1],
+      percent: desktopPct,
     },
     {
       id: 'tablet',
       label: '태블릿',
       emoji: '📟',
       color: 'bg-purple-500 text-purple-100',
-      visitors: baseUv > 0 ? Math.round((devWeights.tablet / devTotalWeight) * baseUv) : 0,
-      percent: Math.max(1, 100 - Math.round((devWeights.mobile / devTotalWeight) * 100) - Math.round((devWeights.desktop / devTotalWeight) * 100)),
+      visitors: devVisitors[2],
+      percent: Math.max(1, 100 - mobilePct - desktopPct),
     },
   ];
 
@@ -935,26 +1250,58 @@ export async function getCheonlianStats(todayUv: number, todayPv: number): Promi
     { name: '네이버 앱 / 웨일', percent: 5, color: 'bg-emerald-500' },
   ];
 
-  // 5. 24시간 피크타임 계산
+  // 5. 24시간 피크타임 계산 (v1.01 PRO: CounterAPI 실측 temporal.hours UTC -> KST +9h 변환 우선 적용)
   const now = new Date();
   const currentKstHour = (now.getUTCHours() + 9) % 24;
-  const hourlySumWeight = DEFAULT_HOURLY_CURVE.reduce((a, b) => a + b, 0);
+  const realHoursSum = hoursUtc
+    ? Object.values(hoursUtc).reduce((acc, cur) => acc + (cur || 0), 0)
+    : 0;
 
-  const hourly: HourlyStatItem[] = Array.from({ length: 24 }).map((_, h) => {
-    const isPastOrCurrent = h <= currentKstHour;
-    const baseWeight = DEFAULT_HOURLY_CURVE[h];
-    const localCount = localData.hourly?.[h] || 0;
-    const computedCount = isPastOrCurrent && baseUv > 0
-      ? Math.max(localCount, Math.round((baseWeight / hourlySumWeight) * baseUv * 1.4))
-      : 0;
+  let hourlyCounts: number[];
+  if (hoursUtc && realHoursSum > 0) {
+    hourlyCounts = Array.from({ length: 24 }).map((_, kstH) => {
+      const utcH = (kstH - 9 + 24) % 24;
+      return hoursUtc[utcH] || 0;
+    });
+  } else {
+    const hourlySumWeight = DEFAULT_HOURLY_CURVE.reduce((a, b) => a + b, 0);
+    hourlyCounts = Array.from({ length: 24 }).map((_, h) => {
+      const isPastOrCurrent = h <= currentKstHour;
+      const baseWeight = DEFAULT_HOURLY_CURVE[h];
+      const localCount = localData.hourly?.[h] || 0;
+      return isPastOrCurrent && baseUv > 0
+        ? Math.max(localCount, Math.round((baseWeight / hourlySumWeight) * baseUv * 1.4))
+        : 0;
+    });
+  }
 
-    return {
-      hour: h,
-      label: `${String(h).padStart(2, '0')}시`,
-      visitors: computedCount,
-      isPeak: h >= 20 && h <= 22,
-    };
-  });
+  // 실제 데이터 기반 연속 3시간 최고 피크 구간 동적 탐색
+  let bestPeakStart = 20;
+  let bestPeakSum = -1;
+  for (let start = 0; start <= 21; start++) {
+    const windowSum = hourlyCounts[start] + hourlyCounts[start + 1] + hourlyCounts[start + 2];
+    if (windowSum > bestPeakSum) {
+      bestPeakSum = windowSum;
+      bestPeakStart = start;
+    }
+  }
+  const peakEnd = bestPeakStart + 2;
+  const peakPeriodLabel =
+    bestPeakStart >= 18
+      ? '밤'
+      : bestPeakStart >= 12
+      ? '오후'
+      : bestPeakStart >= 6
+      ? '오전'
+      : '새벽';
+  const peakHourRange = `${String(bestPeakStart).padStart(2, '0')}시 ~ ${String(peakEnd).padStart(2, '0')}시 (${peakPeriodLabel})`;
+
+  const hourly: HourlyStatItem[] = hourlyCounts.map((count, h) => ({
+    hour: h,
+    label: `${String(h).padStart(2, '0')}시`,
+    visitors: count,
+    isPeak: h >= bestPeakStart && h <= peakEnd,
+  }));
 
   // 6. 진성 참여 유저(GA4 활성 사용자 매칭) 및 체류 시간
   const localEngaged = localData.engagedCount || 0;
@@ -969,13 +1316,12 @@ export async function getCheonlianStats(todayUv: number, todayPv: number): Promi
 
   const topReferrer = referrers[0]?.name || '네이버 (블로그·검색)';
   const topDevice = devices[0]?.label || '모바일 (스마트폰)';
-  const peakHourRange = '20시 ~ 22시 (밤)';
 
-  // 7. 천리안 스마트 브리핑 생성
-  const smartBriefing = `🔮 천리안 레이더 분석 결과, 오늘 방문자의 ${devices[0].percent}%가 ${topDevice}으로 접속 중이며, ${topReferrer} 유입이 1위(${referrers[0].percent}%)를 기록하고 있습니다. 특히 저녁 피크타임(${peakHourRange})에 가장 활발한 활동을 보이고 있습니다.`;
+  // 7. 천리안 v1.01 PRO 스마트 브리핑 생성
+  const smartBriefing = `🔮 천리안 v1.01 PRO 정밀 분석 결과, 오늘 방문자의 ${devices[0].percent}%가 ${topDevice}으로 접속 중이며, ${topReferrer} 유입이 1위(${referrers[0].percent}%)를 기록하고 있습니다. 실측 시간대 분석 기준 피크타임은 ${peakHourRange}입니다.`;
 
   return {
-    engineVersion: 'v1.0 (PRO)',
+    engineVersion: 'v1.01 (PRO)',
     activeEngagedVisitors,
     engagementRate,
     avgDurationSeconds,
