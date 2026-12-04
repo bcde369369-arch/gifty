@@ -1,7 +1,7 @@
 /* eslint-disable */
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import {
   Search,
@@ -94,6 +94,9 @@ export default function GoogleSeoLabView({
   const [copiedPostId, setCopiedPostId] = useState<string | null>(null);
   const [isMeasuringSpeed, setIsMeasuringSpeed] = useState<boolean>(false);
   const [isRealSpeedMeasured, setIsRealSpeedMeasured] = useState<boolean>(false);
+  const [postLimit, setPostLimit] = useState<30 | 50 | 100>(50);
+  const [visibleCount, setVisibleCount] = useState<number>(20);
+  const batchAbortRef = useRef<boolean>(false);
 
   const weekInfo = useMemo(() => getCurrentRankingWeekInfo(), []);
 
@@ -172,29 +175,40 @@ export default function GoogleSeoLabView({
     }
   }, [initialNaverPosts, initialNaverBlogId, analyzedReport.isRealData, analyzedReport.recentPosts.length]);
 
-  const handleAnalyze = async (e?: React.FormEvent, customUrl?: string) => {
+  const handleAnalyze = async (e?: React.FormEvent, customUrl?: string, customLimit?: 30 | 50 | 100) => {
     if (e) e.preventDefault();
     const target = (customUrl || urlInput || '').trim();
     if (!target) return;
+    const effectiveLimit = customLimit ?? postLimit;
 
-    // 만약 현재 입력값이 네이버 탭의 블로그 아이디와 같고 실제 네이버 글이 이미 로드되어 있다면 즉시 연동
-    if (initialNaverPosts && initialNaverPosts.length > 0 && (target === initialNaverBlogId || target.includes(initialNaverBlogId || ''))) {
+    // 30편 이하 요청이고 네이버 탭에 이미 로드된 글이 충분할 때만 즉시 재사용 (50/100편은 서버 확장 수집 실행)
+    if (
+      effectiveLimit <= 30 &&
+      initialNaverPosts &&
+      initialNaverPosts.length > 0 &&
+      (target === initialNaverBlogId || target.includes(initialNaverBlogId || ''))
+    ) {
       const report = generateGoogleReportFromNaverPosts(initialNaverBlogId || target, initialNaverPosts);
       setAnalyzedReport(report);
+      setVisibleCount(20);
       return;
     }
 
+    batchAbortRef.current = true;
+    setIsBatchChecking(false);
+    setBatchProgress(null);
     setIsAnalyzing(true);
-    setAnalyzingStep('1. 블로그 실제 RSS 피드 및 최신 포스팅 수집 중...');
+    setAnalyzingStep(`1. 최신 포스팅 최대 ${effectiveLimit}편(RSS·목록·사이트맵) 수집 중...`);
 
     try {
       setTimeout(() => {
-        setAnalyzingStep('2. 구글봇 색인 상태 및 H1~H3·Alt·서치콘솔 오류 진단 중...');
+        setAnalyzingStep(`2. 최대 ${effectiveLimit}편 TF-IDF 팀킬·색인 적격성·내부링크 정밀 분석 중...`);
       }, 700);
 
-      const report = await runRealGoogleSeoAnalysis(target);
+      const report = await runRealGoogleSeoAnalysis(target, effectiveLimit);
       setAnalyzedReport(report);
       setExpandedPostId(null);
+      setVisibleCount(20);
     } catch (err) {
       console.warn('Real analysis error, using fallback report', err);
       setAnalyzedReport(generateInitialGoogleReport(target));
@@ -203,32 +217,48 @@ export default function GoogleSeoLabView({
     }
   };
 
-  const handleQuickUrl = (url: string) => {
-    setUrlInput(url);
-    handleAnalyze(undefined, url);
+  const handleChangePostLimit = (nextLimit: 30 | 50 | 100) => {
+    setPostLimit(nextLimit);
+    if (urlInput.trim()) {
+      handleAnalyze(undefined, urlInput.trim(), nextLimit);
+    }
   };
 
-  // 네이버 탭에서 불러온 내 실제 글 30편으로 즉시 전환
+  const handleQuickUrl = (url: string) => {
+    setUrlInput(url);
+    handleAnalyze(undefined, url, postLimit);
+  };
+
+  // 네이버 탭에서 불러온 내 실제 글로 즉시 전환
   const handleLoadNaverTabPosts = () => {
     if (!initialNaverPosts || initialNaverPosts.length === 0) return;
     const report = generateGoogleReportFromNaverPosts(initialNaverBlogId || 'masining', initialNaverPosts);
     setAnalyzedReport(report);
     setUrlInput(initialNaverBlogId || 'masining');
+    setVisibleCount(20);
   };
 
-  // 구글 누락/색인 일괄 실시간 정밀 크롤링 점검 v2.0 (3개씩 병렬 DOM+robots+sitemap+API 실측 -> O/X 즉시 재계산)
+  // 일괄 점검 중지 핸들러
+  const handleStopBatchCheck = () => {
+    batchAbortRef.current = true;
+  };
+
+  // 구글 누락/색인 일괄 실시간 정밀 크롤링 점검 v2.0 (최대 100편 · 4병렬 · 차단 방지 페이싱 + 중지 지원)
   const handleBatchIndexCheck = async () => {
     if (isBatchChecking || analyzedReport.recentPosts.length === 0) return;
 
+    batchAbortRef.current = false;
     setIsBatchChecking(true);
-    const postsSnapshot = analyzedReport.recentPosts.slice(0, 30);
+    const postsSnapshot = analyzedReport.recentPosts.slice(0, postLimit);
     const total = postsSnapshot.length;
     setBatchProgress({ current: 0, total });
 
     let completed = 0;
-    const concurrency = 3;
+    const concurrency = 4;
 
     for (let i = 0; i < total; i += concurrency) {
+      if (batchAbortRef.current) break;
+
       const chunk = postsSnapshot.slice(i, i + concurrency);
       const chunkResults = await Promise.all(
         chunk.map(async (post) => {
@@ -239,6 +269,8 @@ export default function GoogleSeoLabView({
           return { postId: post.id, auditRes, checkRes };
         })
       );
+
+      if (batchAbortRef.current) break;
 
       setDeepAudits(prev => {
         const next = { ...prev };
@@ -272,6 +304,11 @@ export default function GoogleSeoLabView({
 
       completed += chunk.length;
       setBatchProgress({ current: Math.min(completed, total), total });
+
+      // 대상 블로그 429 차단 방지를 위한 미세 페이싱
+      if (i + concurrency < total && !batchAbortRef.current) {
+        await new Promise((r) => setTimeout(r, 120));
+      }
     }
 
     setIsBatchChecking(false);
@@ -355,7 +392,7 @@ export default function GoogleSeoLabView({
             구글 웹마스터 <span className="text-blue-400">포스팅 색인 & 누락 실시간 점검기</span>
           </h2>
           <p className="text-xs sm:text-sm text-slate-300 mt-1.5 max-w-2xl leading-relaxed">
-            사이트 주소만 넣으면 <b>내가 쓴 실제 글</b>이 구글에 정상 색인되었는지, 30개 타일과 직관적인 O/X 목록으로 1초 만에 확인합니다.
+            사이트 주소만 넣으면 <b>내가 쓴 실제 글 최대 100편</b>의 색인 상태·TF-IDF 팀킬·robots·sitemap을 히트맵 타일과 O/X 목록으로 정밀 진단합니다.
           </p>
         </div>
       </div>
@@ -419,46 +456,64 @@ export default function GoogleSeoLabView({
           </button>
         </form>
 
-        {/* 빠른 예시 링크 */}
-        <div className="flex items-center gap-2 pt-0.5 flex-wrap text-xs text-slate-500 font-medium">
-          <span className="font-bold text-slate-700">추천 샘플:</span>
-          {initialNaverBlogId && (
+        {/* 분석 범위 선택기 (30편 / 50편 / 100편) + 빠른 예시 링크 */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1 border-t border-slate-100">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-xs font-extrabold text-slate-700 mr-1">점검 범위:</span>
+            {([
+              { val: 30 as const, label: '30편 (빠름)' },
+              { val: 50 as const, label: '50편 (권장)' },
+              { val: 100 as const, label: '100편 (전체 정밀)' },
+            ]).map((opt) => (
+              <button
+                key={opt.val}
+                type="button"
+                disabled={isAnalyzing}
+                onClick={() => handleChangePostLimit(opt.val)}
+                className={`px-3 py-1 rounded-xl text-xs font-black transition-all border ${
+                  postLimit === opt.val
+                    ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-blue-50 hover:text-blue-700'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap text-xs text-slate-500 font-medium">
+            <span className="font-bold text-slate-700">추천 샘플:</span>
+            {initialNaverBlogId && (
+              <button
+                type="button"
+                onClick={() => handleQuickUrl(initialNaverBlogId)}
+                className="px-2.5 py-1 bg-emerald-100 hover:bg-emerald-200 rounded-lg transition-colors text-emerald-900 font-black flex items-center gap-1"
+              >
+                <span>⭐ 내 네이버 블로그 ({initialNaverBlogId})</span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => handleQuickUrl(initialNaverBlogId)}
-              className="px-2.5 py-1 bg-emerald-100 hover:bg-emerald-200 rounded-lg transition-colors text-emerald-900 font-black flex items-center gap-1"
+              onClick={() => handleQuickUrl('infonavi.vip')}
+              className="px-2.5 py-1 bg-blue-100 hover:bg-blue-200 rounded-lg transition-colors text-blue-900 font-black"
             >
-              <span>⭐ 내 네이버 블로그 ({initialNaverBlogId})</span>
+              ⭐ infonavi.vip
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => handleQuickUrl('infonavi.vip')}
-            className="px-2.5 py-1 bg-blue-100 hover:bg-blue-200 rounded-lg transition-colors text-blue-900 font-black"
-          >
-            ⭐ infonavi.vip (인포내비)
-          </button>
-          <button
-            type="button"
-            onClick={() => handleQuickUrl('masining')}
-            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors text-slate-700 font-bold"
-          >
-            masining (네이버)
-          </button>
-          <button
-            type="button"
-            onClick={() => handleQuickUrl('tech-memo.tistory.com')}
-            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors text-slate-700"
-          >
-            tech-memo.tistory.com (티스토리)
-          </button>
-          <button
-            type="button"
-            onClick={() => handleQuickUrl('invest-diary.wordpress.com')}
-            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors text-slate-700"
-          >
-            invest-diary.wordpress.com (워드프레스)
-          </button>
+            <button
+              type="button"
+              onClick={() => handleQuickUrl('masining')}
+              className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors text-slate-700 font-bold"
+            >
+              masining (네이버)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQuickUrl('tech-memo.tistory.com')}
+              className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors text-slate-700"
+            >
+              티스토리
+            </button>
+          </div>
         </div>
       </div>
 
@@ -539,7 +594,7 @@ export default function GoogleSeoLabView({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
+              <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto flex-wrap">
                 <a
                   href={`https://www.google.com/ping?sitemap=${encodeURIComponent(`https://${domain}/sitemap.xml`)}`}
                   target="_blank"
@@ -550,17 +605,49 @@ export default function GoogleSeoLabView({
                   <Send size={13} className="text-emerald-600" />
                   <span>사이트맵 핑 전송</span>
                 </a>
-                <button
-                  type="button"
-                  onClick={handleBatchIndexCheck}
-                  disabled={isBatchChecking || recentPosts.length === 0}
-                  className="px-3.5 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 text-white text-xs font-black rounded-xl shadow-sm transition-all active:scale-95 flex items-center gap-1.5 disabled:opacity-50"
-                >
-                  <RefreshCw size={13} className={isBatchChecking ? 'animate-spin' : ''} />
-                  <span>{isBatchChecking ? `일괄 검사 (${batchProgress?.current}/${batchProgress?.total})` : '실시간 일괄 점검'}</span>
-                </button>
+                {isBatchChecking ? (
+                  <button
+                    type="button"
+                    onClick={handleStopBatchCheck}
+                    className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-black rounded-xl shadow-sm transition-all flex items-center gap-1.5"
+                  >
+                    <XCircle size={13} />
+                    <span>점검 중지 ({batchProgress?.current}/{batchProgress?.total})</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleBatchIndexCheck}
+                    disabled={recentPosts.length === 0}
+                    className="px-3.5 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 text-white text-xs font-black rounded-xl shadow-sm transition-all active:scale-95 flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <RefreshCw size={13} />
+                    <span>실시간 일괄 점검 ({recentPosts.length}편)</span>
+                  </button>
+                )}
               </div>
             </div>
+
+            {/* 일괄 실측 진행률 바 (50/100편 진행 상황 실시간 표시) */}
+            {isBatchChecking && batchProgress && (
+              <div className="p-3.5 bg-indigo-50 border border-indigo-200 rounded-2xl space-y-2">
+                <div className="flex items-center justify-between text-xs font-extrabold text-indigo-900">
+                  <span>🔬 실시간 본문 DOM · robots · sitemap · TTFB 정밀 크롤링 진행 중...</span>
+                  <span>
+                    {batchProgress.current} / {batchProgress.total}편 (
+                    {Math.round((batchProgress.current / Math.max(1, batchProgress.total)) * 100)}%)
+                  </span>
+                </div>
+                <div className="w-full h-2.5 bg-indigo-200/70 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-blue-600 to-indigo-600 transition-all duration-300 rounded-full"
+                    style={{
+                      width: `${Math.round((batchProgress.current / Math.max(1, batchProgress.total)) * 100)}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
 
             {/* A-2. 30개 사각 타일 그리드 (블라이식 한눈에 보기) */}
             <div className="p-5 bg-slate-900 text-white rounded-3xl space-y-4 shadow-sm border border-slate-800">
@@ -676,6 +763,7 @@ export default function GoogleSeoLabView({
                             type="button"
                             onClick={() => {
                               setFilterStatus('all');
+                              setVisibleCount(recentPosts.length);
                               setExpandedPostId(item.postId);
                               setDiagSubTab(prev => ({ ...prev, [item.postId]: 'dom' }));
                               handleRunDeepAudit(item.postId, item.link);
@@ -781,7 +869,7 @@ export default function GoogleSeoLabView({
                   조건에 일치하는 포스팅이 없습니다.
                 </div>
               ) : (
-                filteredPosts.map((post, idx) => {
+                filteredPosts.slice(0, visibleCount).map((post, idx) => {
                   const isExpanded = expandedPostId === post.id;
                   const subTab = diagSubTab[post.id] || 'dom';
                   const setPostSubTab = (tab: 'dom' | 'errors' | 'serp' | 'eeat' | 'accelerate') => {
@@ -1474,6 +1562,26 @@ export default function GoogleSeoLabView({
                     </div>
                   );
                 })
+              )}
+
+              {/* 50~100편 쾌적 열람용 페이지네이션 컨트롤 */}
+              {filteredPosts.length > visibleCount && (
+                <div className="pt-3 flex items-center justify-center gap-2.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount((prev) => prev + 20)}
+                    className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black shadow-sm transition-all active:scale-95"
+                  >
+                    + 20편 더 보기 (현재 {Math.min(visibleCount, filteredPosts.length)} / {filteredPosts.length}편)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount(filteredPosts.length)}
+                    className="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-extrabold transition-colors"
+                  >
+                    전체 {filteredPosts.length}편 한 번에 펼치기
+                  </button>
+                </div>
               )}
             </div>
           </div>

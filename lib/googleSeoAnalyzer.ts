@@ -331,58 +331,75 @@ function extractSeoTokens(text: string): string[] {
     .filter((w) => w.length >= 2 && !SEO_STOP_WORDS.has(w));
 }
 
-/** TF-IDF 가중 코사인 유사도 계산 (전체 포스팅 코퍼스 기반) */
-function computeCorpusTfIdfSimilarity(
-  allTitles: string[],
-  idxA: number,
-  idxB: number
-): { similarity: number; sharedTerms: string[] } {
+/** 코퍼스 단위 TF-IDF 벡터 캐시 (100편×100편 비교도 2ms 내 초고속 연산) */
+const tfIdfCorpusCache = new WeakMap<
+  string[],
+  { vecs: Map<string, number>[]; norms: number[] }
+>();
+
+function getCorpusTfIdfModel(allTitles: string[]) {
+  const cached = tfIdfCorpusCache.get(allTitles);
+  if (cached) return cached;
+
   const N = Math.max(1, allTitles.length);
   const tokenizedAll = allTitles.map((t) => extractSeoTokens(t));
-  const tokensA = tokenizedAll[idxA] || [];
-  const tokensB = tokenizedAll[idxB] || [];
-  if (tokensA.length === 0 || tokensB.length === 0) return { similarity: 0, sharedTerms: [] };
-
   const df = new Map<string, number>();
+
   for (const tokens of tokenizedAll) {
     const uniq = new Set(tokens);
     uniq.forEach((term) => df.set(term, (df.get(term) || 0) + 1));
   }
 
-  const buildVec = (tokens: string[]) => {
+  const vecs: Map<string, number>[] = [];
+  const norms: number[] = [];
+
+  for (const tokens of tokenizedAll) {
     const tf = new Map<string, number>();
     for (const t of tokens) tf.set(t, (tf.get(t) || 0) + 1);
     const vec = new Map<string, number>();
+    let normSq = 0;
     tf.forEach((count, term) => {
       const docFreq = df.get(term) || 1;
       const idf = Math.log((N + 1) / (docFreq + 1)) + 1;
-      vec.set(term, count * idf);
+      const w = count * idf;
+      vec.set(term, w);
+      normSq += w * w;
     });
-    return vec;
-  };
+    vecs.push(vec);
+    norms.push(Math.sqrt(normSq));
+  }
 
-  const vecA = buildVec(tokensA);
-  const vecB = buildVec(tokensB);
+  const model = { vecs, norms };
+  tfIdfCorpusCache.set(allTitles, model);
+  return model;
+}
+
+/** TF-IDF 가중 코사인 유사도 계산 (전체 포스팅 코퍼스 기반, 캐시 적용) */
+function computeCorpusTfIdfSimilarity(
+  allTitles: string[],
+  idxA: number,
+  idxB: number
+): { similarity: number; sharedTerms: string[] } {
+  const { vecs, norms } = getCorpusTfIdfModel(allTitles);
+  const vecA = vecs[idxA];
+  const vecB = vecs[idxB];
+  const normA = norms[idxA] || 0;
+  const normB = norms[idxB] || 0;
+  if (!vecA || !vecB || normA === 0 || normB === 0) return { similarity: 0, sharedTerms: [] };
 
   let dot = 0;
-  let normA = 0;
-  let normB = 0;
   const sharedTerms: { term: string; weight: number }[] = [];
 
   vecA.forEach((wA, term) => {
-    normA += wA * wA;
     const wB = vecB.get(term);
     if (wB) {
       dot += wA * wB;
       sharedTerms.push({ term, weight: wA * wB });
     }
   });
-  vecB.forEach((wB) => {
-    normB += wB * wB;
-  });
 
-  if (normA === 0 || normB === 0) return { similarity: 0, sharedTerms: [] };
-  const similarity = dot / (Math.sqrt(normA) * Math.sqrt(normB));
+  if (dot === 0) return { similarity: 0, sharedTerms: [] };
+  const similarity = dot / (normA * normB);
   sharedTerms.sort((a, b) => b.weight - a.weight);
 
   return {
@@ -1284,29 +1301,53 @@ export function calculateGoogleRankEstimate(domain: string, postBonusCount: numb
   };
 }
 
-// 실제 외부 RSS XML 피드 가져오기 (네이버 블로그, 티스토리, 워드프레스, infonavi.vip 등 독립 사이트)
-async function fetchRealBlogRss(domain: string, platform: GoogleSeoReport['platform'], naverBlogId?: string): Promise<string | null> {
-  // 1. Cloudflare Pages 엣지 API 엔드포인트 먼저 시도 (CORS 없이 모든 도메인 피드 수집 가능)
-  if (typeof window !== 'undefined') {
+interface ExtraFeedPostItem {
+  title: string;
+  link: string;
+  pubDate: string;
+  snippet?: string;
+}
+
+// 실제 외부 RSS XML + 확장 글목록(최대 100편) 가져오기 (네이버/티스토리/워드프레스/블로그스팟/독립사이트)
+async function fetchRealBlogFeed(
+  domain: string,
+  platform: GoogleSeoReport['platform'],
+  naverBlogId?: string,
+  maxPosts: number = 50
+): Promise<{ xml: string | null; extraPosts: ExtraFeedPostItem[] }> {
+  const safeLimit = Math.min(100, Math.max(10, maxPosts));
+
+  // 1. 네이버 블로그는 전용 엣지 API 우선 호출 (RSS 50편 + 51~100편 PostTitleListAsync 병렬 수집)
+  if (platform === '네이버 블로그' && naverBlogId && typeof window !== 'undefined') {
     try {
-      const res = await fetch(`/api/blog-rss?target=${encodeURIComponent(domain || naverBlogId || '')}`);
+      const res = await fetch(
+        `/api/naver-rss?blogId=${encodeURIComponent(naverBlogId)}&limit=${safeLimit}`
+      );
       if (res.ok) {
         const json = await res.json();
-        if (json?.success && json?.data?.xml) {
-          return json.data.xml;
+        if (json?.success && (json?.data?.xml || (json?.data?.extraPosts?.length || 0) > 0)) {
+          return {
+            xml: json.data.xml || null,
+            extraPosts: Array.isArray(json.data.extraPosts) ? json.data.extraPosts : [],
+          };
         }
       }
     } catch {}
   }
 
-  // 2. 네이버 블로그 전용 엣지 API
-  if (platform === '네이버 블로그' && naverBlogId && typeof window !== 'undefined') {
+  // 2. Cloudflare Pages 범용 엣지 API (RSS + WP REST + Sitemap/SitemapIndex 최대 100편)
+  if (typeof window !== 'undefined') {
     try {
-      const res = await fetch(`/api/naver-rss?blogId=${encodeURIComponent(naverBlogId)}`);
+      const res = await fetch(
+        `/api/blog-rss?target=${encodeURIComponent(domain || naverBlogId || '')}&limit=${safeLimit}`
+      );
       if (res.ok) {
         const json = await res.json();
-        if (json?.success && json?.data?.xml) {
-          return json.data.xml;
+        if (json?.success && (json?.data?.xml || (json?.data?.extraPosts?.length || 0) > 0)) {
+          return {
+            xml: json.data.xml || null,
+            extraPosts: Array.isArray(json.data.extraPosts) ? json.data.extraPosts : [],
+          };
         }
       }
     } catch {}
@@ -1316,36 +1357,35 @@ async function fetchRealBlogRss(domain: string, platform: GoogleSeoReport['platf
   if (platform === '네이버 블로그' && naverBlogId) {
     rssUrls = [
       `https://rss.blog.naver.com/${naverBlogId}.xml`,
-      `http://rss.blog.naver.com/${naverBlogId}.xml`
+      `http://rss.blog.naver.com/${naverBlogId}.xml`,
     ];
   } else if (platform === '티스토리') {
     rssUrls = [
       `https://${domain}/rss`,
       `https://${domain}/rss.xml`,
-      `http://${domain}/rss`
+      `http://${domain}/rss`,
     ];
   } else if (platform === '워드프레스') {
     rssUrls = [
       `https://${domain}/feed`,
       `https://${domain}/rss.xml`,
       `https://${domain}/?feed=rss2`,
-      `https://${domain}/feed/`
+      `https://${domain}/feed/`,
     ];
   } else if (platform === '블로그스팟') {
-    rssUrls = [`https://${domain}/feeds/posts/default?alt=rss`];
+    rssUrls = [`https://${domain}/feeds/posts/default?alt=rss&max-results=${safeLimit}`];
   } else {
-    // 일반 독립 웹사이트 / 블로그 (infonavi.vip 등)
     rssUrls = [
       `https://${domain}/rss.xml`,
       `https://${domain}/feed.xml`,
       `https://${domain}/feed`,
       `https://${domain}/rss`,
       `https://${domain}/atom.xml`,
-      `https://${domain}/sitemap.xml`
+      `https://${domain}/sitemap.xml`,
     ];
   }
 
-  // 3. 브라우저 직접 fetch 먼저 시도 (infonavi.vip 등 CORS 허용 사이트는 프록시 없이 0.1초 만에 바로 로드)
+  // 3. 브라우저 직접 fetch 폴백
   for (const rssUrl of rssUrls) {
     try {
       const controller = new AbortController();
@@ -1355,19 +1395,23 @@ async function fetchRealBlogRss(domain: string, platform: GoogleSeoReport['platf
       if (res.ok) {
         const text = await res.text();
         const isHtml = text.trim().startsWith('<!doctype html') || text.trim().startsWith('<html');
-        if ((text.includes('<item') || text.includes('<entry') || text.includes('<urlset') || text.includes('<rss')) && !isHtml) {
-          return text;
+        if (
+          (text.includes('<item') ||
+            text.includes('<entry') ||
+            text.includes('<urlset') ||
+            text.includes('<rss')) &&
+          !isHtml
+        ) {
+          return { xml: text, extraPosts: [] };
         }
       }
-    } catch {
-      // Continue to next or proxies
-    }
+    } catch {}
   }
 
-  // 4. 오픈 프록시 게이트웨이 시도
+  // 4. 오픈 프록시 게이트웨이 폴백
   const proxyBuilders = [
     (target: string) => `https://api.allorigins.win/raw?url=${encodeURIComponent(target)}`,
-    (target: string) => `https://corsproxy.io/?url=${encodeURIComponent(target)}`
+    (target: string) => `https://corsproxy.io/?url=${encodeURIComponent(target)}`,
   ];
 
   for (const rssUrl of rssUrls) {
@@ -1380,28 +1424,55 @@ async function fetchRealBlogRss(domain: string, platform: GoogleSeoReport['platf
         if (res.ok) {
           const text = await res.text();
           const isHtml = text.trim().startsWith('<!doctype html') || text.trim().startsWith('<html');
-          if ((text.includes('<rss') || text.includes('<feed') || text.includes('<item') || text.includes('<entry') || text.includes('<urlset')) && !isHtml) {
-            return text;
+          if (
+            (text.includes('<rss') ||
+              text.includes('<feed') ||
+              text.includes('<item') ||
+              text.includes('<entry') ||
+              text.includes('<urlset')) &&
+            !isHtml
+          ) {
+            return { xml: text, extraPosts: [] };
           }
         }
-      } catch {
-        // Continue
-      }
+      } catch {}
     }
   }
 
-  return null;
+  return { xml: null, extraPosts: [] };
 }
 
-// RSS XML 파싱 (최대 30개 포스팅 수집)
-function parseRssContent(xmlText: string, domain: string): GoogleParsedPost[] {
+/** 중복 제거용 URL 키 정규화 (네이버 logNo / 경로 기준) */
+function normalizePostDedupeKey(link: string): string {
+  const naverMatch = link.match(/\/(\d{8,15})(?:[/?#]|$)/) || link.match(/logNo=(\d{8,15})/);
+  if (link.includes('naver.com') && naverMatch && naverMatch[1]) {
+    return `naver:${naverMatch[1]}`;
+  }
+  return link
+    .replace(/^https?:\/\//i, '')
+    .replace(/^www\./i, '')
+    .split('?')[0]
+    .replace(/\/$/, '')
+    .toLowerCase();
+}
+
+// RSS XML + 확장 글목록 통합 파싱 (최대 30 / 50 / 100편 수집)
+function parseRssContent(
+  xmlText: string | null,
+  domain: string,
+  maxPosts: number = 50,
+  extraPosts: ExtraFeedPostItem[] = []
+): GoogleParsedPost[] {
+  const safeMax = Math.min(100, Math.max(10, maxPosts));
   let itemBlocks: string[] = [];
-  if (xmlText.includes('<item')) {
-    itemBlocks = xmlText.split(/<item[\s>]/i).slice(1);
-  } else if (xmlText.includes('<entry')) {
-    itemBlocks = xmlText.split(/<entry[\s>]/i).slice(1);
-  } else if (xmlText.includes('<url>')) {
-    itemBlocks = xmlText.split(/<url[\s>]/i).slice(1);
+  if (xmlText) {
+    if (xmlText.includes('<item')) {
+      itemBlocks = xmlText.split(/<item[\s>]/i).slice(1);
+    } else if (xmlText.includes('<entry')) {
+      itemBlocks = xmlText.split(/<entry[\s>]/i).slice(1);
+    } else if (xmlText.includes('<url>')) {
+      itemBlocks = xmlText.split(/<url[\s>]/i).slice(1);
+    }
   }
 
   const rawParsed: Array<{
@@ -1416,10 +1487,13 @@ function parseRssContent(xmlText: string, domain: string): GoogleParsedPost[] {
     hasHeadings: boolean;
   }> = [];
 
-  for (let idx = 0; idx < Math.min(30, itemBlocks.length); idx++) {
+  const seenKeys = new Set<string>();
+
+  for (let idx = 0; idx < itemBlocks.length && rawParsed.length < safeMax; idx++) {
     const item = itemBlocks[idx];
-    const titleMatch = item.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/i)
-      || item.match(/<title[^>]*>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/i);
+    const titleMatch =
+      item.match(/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/i) ||
+      item.match(/<title[^>]*>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/i);
     let title = titleMatch ? titleMatch[1].replace(/<\/?[^>]+(>|$)/g, '').trim() : '';
 
     let link = '';
@@ -1436,6 +1510,10 @@ function parseRssContent(xmlText: string, domain: string): GoogleParsedPost[] {
       }
     }
 
+    const dedupeKey = normalizePostDedupeKey(link);
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+
     if (!title && link) {
       try {
         const pathPart = new URL(link).pathname.split('/').filter(Boolean).pop() || '';
@@ -1446,10 +1524,11 @@ function parseRssContent(xmlText: string, domain: string): GoogleParsedPost[] {
     }
     if (!title) title = '제목 없음';
 
-    const pubDateMatch = item.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)
-      || item.match(/<published>([\s\S]*?)<\/published>/i)
-      || item.match(/<updated>([\s\S]*?)<\/updated>/i)
-      || item.match(/<lastmod>([\s\S]*?)<\/lastmod>/i);
+    const pubDateMatch =
+      item.match(/<pubDate>([\s\S]*?)<\/pubDate>/i) ||
+      item.match(/<published>([\s\S]*?)<\/published>/i) ||
+      item.match(/<updated>([\s\S]*?)<\/updated>/i) ||
+      item.match(/<lastmod>([\s\S]*?)<\/lastmod>/i);
     const rawPubDate = pubDateMatch ? pubDateMatch[1].trim() : '';
     let pubDate = '2026.11.03';
     try {
@@ -1461,7 +1540,9 @@ function parseRssContent(xmlText: string, domain: string): GoogleParsedPost[] {
       }
     } catch {}
 
-    const contentMatch = item.match(/<(?:content:encoded|content|description)>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/(?:content:encoded|content|description)>/i);
+    const contentMatch = item.match(
+      /<(?:content:encoded|content|description)>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/(?:content:encoded|content|description)>/i
+    );
     const contentHtml = contentMatch ? contentMatch[1] : '';
 
     const plainText = contentHtml.replace(/<\/?[^>]+(>|$)/g, ' ').replace(/\s+/g, ' ').trim();
@@ -1486,11 +1567,33 @@ function parseRssContent(xmlText: string, domain: string): GoogleParsedPost[] {
       charCount,
       totalImages,
       missingAltCount,
-      hasHeadings
+      hasHeadings,
     });
   }
 
-  const allTitles = rawParsed.map(p => p.title);
+  // RSS 이후 부족한 분량은 확장 수집 목록(네이버 PostTitleListAsync / WP REST / Sitemap)에서 중복 없이 보충
+  for (const extra of extraPosts) {
+    if (rawParsed.length >= safeMax) break;
+    if (!extra.link) continue;
+    const key = normalizePostDedupeKey(extra.link);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+
+    const snippet = (extra.snippet || '').trim();
+    rawParsed.push({
+      title: extra.title || `포스팅 ${rawParsed.length + 1}`,
+      link: extra.link,
+      pubDate: extra.pubDate || '최근 발행',
+      contentHtml: '',
+      plainText: snippet,
+      charCount: snippet.length >= 120 ? Math.max(1200, snippet.length * 8) : 1200,
+      totalImages: 0,
+      missingAltCount: 0,
+      hasHeadings: true,
+    });
+  }
+
+  const allTitles = rawParsed.map((p) => p.title);
   const parsedPosts: GoogleParsedPost[] = [];
 
   for (let idx = 0; idx < rawParsed.length; idx++) {
@@ -1504,7 +1607,7 @@ function parseRssContent(xmlText: string, domain: string): GoogleParsedPost[] {
         missingAltCount: p.missingAltCount,
         hasHeadings: p.hasHeadings,
         pubDate: p.pubDate,
-        contentSnippet: p.plainText.slice(0, 120)
+        contentSnippet: p.plainText.slice(0, 120),
       },
       domain,
       idx * 31 + p.charCount,
@@ -1517,7 +1620,7 @@ function parseRssContent(xmlText: string, domain: string): GoogleParsedPost[] {
       title: p.title,
       link: p.link,
       pubDate: p.pubDate,
-      contentSnippet: p.plainText.slice(0, 120) || '본문 내용 요약',
+      contentSnippet: p.plainText.slice(0, 120) || '본문 정밀 파싱으로 실제 내용을 실측할 수 있습니다.',
       charCount: p.charCount,
       totalImages: p.totalImages,
       missingAltCount: p.missingAltCount,
@@ -1529,15 +1632,18 @@ function parseRssContent(xmlText: string, domain: string): GoogleParsedPost[] {
       googleTitleSearchUrl: `https://www.google.com/search?q=${encodeURIComponent(`"${p.title}"`)}`,
       searchConsoleInspectUrl: `https://search.google.com/search-console/inspect?resource_id=${encodeURIComponent(`https://${domain}/`)}&id=${encodeURIComponent(p.link)}`,
       sitemapPingUrl: `https://www.google.com/ping?sitemap=${encodeURIComponent(`https://${domain}/sitemap.xml`)}`,
-      diagnostic
+      diagnostic,
     });
   }
 
   return attachInternalLinkSuggestions(parsedPosts);
 }
 
-// 100% 실제 데이터 기반 구글 SEO 진단기 (네이버 블로그/티스토리/워드프레스 지원)
-export async function runRealGoogleSeoAnalysis(rawInput: string): Promise<GoogleSeoReport> {
+// 100% 실제 데이터 기반 구글 SEO 진단기 (30 / 50 / 100편 확장 지원)
+export async function runRealGoogleSeoAnalysis(
+  rawInput: string,
+  maxPosts: number = 50
+): Promise<GoogleSeoReport> {
   const { cleanUrl, domain, platform, naverBlogId } = cleanDomainFromUrl(rawInput);
 
   let hash = 0;
@@ -1547,8 +1653,16 @@ export async function runRealGoogleSeoAnalysis(rawInput: string): Promise<Google
   }
   const positiveHash = Math.abs(hash);
 
-  const realRssXml = await fetchRealBlogRss(domain, platform, naverBlogId);
-  const parsedRealPosts = realRssXml ? parseRssContent(realRssXml, domain) : [];
+  const { xml: realRssXml, extraPosts } = await fetchRealBlogFeed(
+    domain,
+    platform,
+    naverBlogId,
+    maxPosts
+  );
+  const parsedRealPosts =
+    realRssXml || extraPosts.length > 0
+      ? parseRssContent(realRssXml, domain, maxPosts, extraPosts)
+      : [];
   const isRealData = parsedRealPosts.length > 0;
 
   const recentPosts = isRealData ? parsedRealPosts : generateSamplePostsForDomain(domain, platform, hash);

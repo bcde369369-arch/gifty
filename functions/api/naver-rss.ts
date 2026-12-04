@@ -1,9 +1,96 @@
 /**
- * Cloudflare Pages Edge Function: 네이버 블로그 RSS 및 프로필 실시간 프록시
- * (CORS 제약 없이 네이버 공식 RSS 및 모바일 프로필 데이터를 100% 실제 데이터로 추출)
+ * Cloudflare Pages Edge Function: 네이버 블로그 RSS + 100편 확장 글목록 실시간 프록시
+ * - 기본 50편: 네이버 공식 RSS(rss.blog.naver.com) 실시간 수집
+ * - 51~100편: 네이버 공개 글목록 API(PostTitleListAsync.naver) 병렬 페이지네이션 결합
  */
 
 interface Env {}
+
+interface NaverExtraPost {
+  logNo: string;
+  title: string;
+  link: string;
+  pubDate: string;
+}
+
+function normalizeNaverDate(rawDate: string): string {
+  const clean = (rawDate || '').trim();
+  const ymd = clean.match(/(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})/);
+  if (ymd) {
+    return `${ymd[1]}.${ymd[2].padStart(2, '0')}.${ymd[3].padStart(2, '0')}`;
+  }
+  // "3시간 전", "15분 전" 등 상대 시간은 오늘 날짜(KST)로 정규화
+  const now = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  return `${now.getUTCFullYear()}.${String(now.getUTCMonth() + 1).padStart(2, '0')}.${String(now.getUTCDate()).padStart(2, '0')}`;
+}
+
+async function fetchNaverPostListPages(cleanId: string, maxPosts: number): Promise<NaverExtraPost[]> {
+  const pagesNeeded = Math.min(4, Math.ceil(maxPosts / 30));
+  const pages = Array.from({ length: pagesNeeded }, (_, idx) => idx + 1);
+
+  const pageResults = await Promise.all(
+    pages.map(async (page) => {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3500);
+        const listUrl = `https://blog.naver.com/PostTitleListAsync.naver?blogId=${encodeURIComponent(
+          cleanId
+        )}&viewdate=&currentPage=${page}&categoryNo=&parentCategoryNo=&countPerPage=30`;
+        const res = await fetch(listUrl, {
+          signal: controller.signal,
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            Referer: `https://blog.naver.com/${cleanId}`,
+            Accept: 'application/json, text/plain, */*',
+          },
+        });
+        clearTimeout(timer);
+        if (!res.ok) return [] as NaverExtraPost[];
+
+        const text = await res.text();
+        // 네이버 응답에 가끔 비표준 이스케이프(\')가 섞이므로 안전 정제 후 파싱
+        const safeJsonText = text.replace(/\\'/g, "'");
+        const parsed = JSON.parse(safeJsonText) as {
+          postList?: Array<{ logNo?: string; title?: string; addDate?: string }>;
+        };
+        const list = parsed?.postList || [];
+        return list
+          .filter((item) => item.logNo)
+          .map((item) => {
+            const logNo = String(item.logNo);
+            let title = String(item.title || '');
+            try {
+              title = decodeURIComponent(title.replace(/\+/g, ' '));
+            } catch {
+              title = title.replace(/\+/g, ' ');
+            }
+            return {
+              logNo,
+              title: title.trim() || `포스팅 ${logNo}`,
+              link: `https://blog.naver.com/${cleanId}/${logNo}`,
+              pubDate: normalizeNaverDate(String(item.addDate || '')),
+            };
+          });
+      } catch {
+        return [] as NaverExtraPost[];
+      }
+    })
+  );
+
+  const seen = new Set<string>();
+  const merged: NaverExtraPost[] = [];
+  for (const list of pageResults) {
+    for (const item of list) {
+      if (!seen.has(item.logNo)) {
+        seen.add(item.logNo);
+        merged.push(item);
+      }
+      if (merged.length >= maxPosts) return merged;
+    }
+  }
+  return merged;
+}
 
 export async function onRequest(context: { request: Request; env: Env }): Promise<Response> {
   const corsHeaders = {
@@ -21,6 +108,8 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
   const url = new URL(context.request.url);
   const rawId = url.searchParams.get('blogId') || '';
   const cleanId = rawId.replace(/[^a-zA-Z0-9_-]/g, '').trim();
+  const limitParam = parseInt(url.searchParams.get('limit') || '50', 10);
+  const limit = Math.min(100, Math.max(10, Number.isNaN(limitParam) ? 50 : limitParam));
 
   if (!cleanId) {
     return new Response(
@@ -30,24 +119,33 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
   }
 
   try {
-    // 1. 네이버 공식 RSS 피드 및 모바일 프로필 병렬 요청
+    // 1. 네이버 공식 RSS 피드 + 모바일 프로필 + (50편 초과 시) 글목록 페이지네이션 병렬 요청
     const rssPromise = fetch(`https://rss.blog.naver.com/${cleanId}.xml`, {
       headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Accept': 'application/xml, text/xml, */*'
-      }
-    }).then(async (r) => (r.ok ? await r.text() : null)).catch(() => null);
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Accept: 'application/xml, text/xml, */*',
+      },
+    })
+      .then(async (r) => (r.ok ? await r.text() : null))
+      .catch(() => null);
 
     const mobilePromise = fetch(`https://m.blog.naver.com/${cleanId}`, {
       headers: {
-        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1',
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-      }
-    }).then(async (r) => (r.ok ? await r.text() : null)).catch(() => null);
+        'User-Agent':
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      },
+    })
+      .then(async (r) => (r.ok ? await r.text() : null))
+      .catch(() => null);
 
-    const [xml, html] = await Promise.all([rssPromise, mobilePromise]);
+    const extraListPromise =
+      limit > 50 ? fetchNaverPostListPages(cleanId, limit) : Promise.resolve([] as NaverExtraPost[]);
 
-    if (!xml && !html) {
+    const [xml, html, extraPosts] = await Promise.all([rssPromise, mobilePromise, extraListPromise]);
+
+    if (!xml && !html && extraPosts.length === 0) {
       return new Response(
         JSON.stringify({ success: false, message: '네이버 블로그를 찾을 수 없거나 비공개 상태입니다.' }),
         { status: 404, headers: corsHeaders }
@@ -63,7 +161,9 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
     let todayVisitors = 0;
 
     if (html) {
-      const nickMatch = html.match(/"nickName"\s*:\s*"([^"]+)"/) || html.match(/<meta property="og:title" content="([^"]+)"/);
+      const nickMatch =
+        html.match(/"nickName"\s*:\s*"([^"]+)"/) ||
+        html.match(/<meta property="og:title" content="([^"]+)"/);
       if (nickMatch) nickname = nickMatch[1];
 
       const blogNameMatch = html.match(/"blogName"\s*:\s*"([^"]+)"/);
@@ -76,7 +176,9 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
         html.match(/blogNo=(\d{4,15})/);
       if (blogNoMatch) blogNo = blogNoMatch[1];
 
-      const countMatch = html.match(/"subscriberCount"\s*:\s*([0-9]+)/) || html.match(/이웃\s*<em>([0-9,]+)<\/em>/);
+      const countMatch =
+        html.match(/"subscriberCount"\s*:\s*([0-9]+)/) ||
+        html.match(/이웃\s*<em>([0-9,]+)<\/em>/);
       if (countMatch) neighborCount = parseInt(countMatch[1].replace(/,/g, ''), 10) || 0;
 
       const totalMatch = html.match(/전체\s*<em>([0-9,]+)<\/em>/);
@@ -86,7 +188,7 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
       if (todayMatch) todayVisitors = parseInt(todayMatch[1].replace(/,/g, ''), 10) || 0;
     }
 
-    // RSS에서 최근 글 logNo 목록 추출 (최대 15개)
+    // RSS에서 최근 글 logNo 목록 추출 (최대 15개 — 이웃 소통 지표용 유지)
     const recentLogNos: string[] = [];
     if (xml) {
       const seen = new Set<string>();
@@ -115,16 +217,17 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
           totalVisitors,
           todayVisitors,
           recentLogNos,
-          xml: xml || ''
-        }
+          xml: xml || '',
+          extraPosts,
+        },
       }),
       { status: 200, headers: corsHeaders }
     );
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : '서버 오류';
-    return new Response(
-      JSON.stringify({ success: false, message }),
-      { status: 500, headers: corsHeaders }
-    );
+    return new Response(JSON.stringify({ success: false, message }), {
+      status: 500,
+      headers: corsHeaders,
+    });
   }
 }
