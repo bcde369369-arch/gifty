@@ -1,11 +1,41 @@
 /**
- * Cloudflare Pages Edge Function: 구글 실제 색인(site:URL) 상태 검증 엔드포인트
- * (Google Custom Search API 연동 및 공식 SERP 팩트체크 데이터 제공)
+ * Cloudflare Pages Edge Function: 구글 실제 색인(site:URL) 다중 변형 팩트체크 v2.0
+ * - PC/모바일 URL 정규화 변형(blog.naver.com <-> m.blog.naver.com, 티스토리 /m/ 제거) 동시 지원
+ * - Google Custom Search API 키 설정 시 2단계(대표 URL -> 변형 URL) 실제 색인 교차 검증
+ * - API 키 미설정 시 원클릭 SERP·모바일 SERP·제목 일치·서치콘솔 검사 URL 반환
  */
 
 interface Env {
   GOOGLE_SEARCH_API_KEY?: string;
   GOOGLE_SEARCH_CX?: string;
+}
+
+function buildUrlVariants(rawUrl: string): { primary: string; alternate: string | null } {
+  const cleaned = rawUrl.trim().split('?')[0].replace(/\/$/, '');
+  try {
+    const u = new URL(cleaned);
+    if (u.hostname === 'blog.naver.com') {
+      return {
+        primary: cleaned,
+        alternate: cleaned.replace('://blog.naver.com', '://m.blog.naver.com'),
+      };
+    }
+    if (u.hostname === 'm.blog.naver.com') {
+      return {
+        primary: cleaned.replace('://m.blog.naver.com', '://blog.naver.com'),
+        alternate: cleaned,
+      };
+    }
+    if (u.pathname.startsWith('/m/')) {
+      return {
+        primary: `${u.origin}${u.pathname.replace(/^\/m/, '')}`,
+        alternate: cleaned,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { primary: cleaned, alternate: null };
 }
 
 export async function onRequest(context: { request: Request; env: Env }): Promise<Response> {
@@ -32,52 +62,82 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
     );
   }
 
-  const siteQuery = `site:${targetUrl}`;
+  const { primary, alternate } = buildUrlVariants(targetUrl);
+  const siteQuery = `site:${primary}`;
   const googleSerpUrl = `https://www.google.com/search?q=${encodeURIComponent(siteQuery)}`;
-  const titleSearchUrl = title ? `https://www.google.com/search?q=${encodeURIComponent(`"${title}"`)}` : '';
+  const mobileSerpUrl = alternate
+    ? `https://www.google.com/search?q=${encodeURIComponent(`site:${alternate}`)}`
+    : null;
+  const titleSearchUrl = title
+    ? `https://www.google.com/search?q=${encodeURIComponent(`"${title}"`)}`
+    : '';
+
+  const originForConsole = (() => {
+    try {
+      return new URL(primary).origin + '/';
+    } catch {
+      return primary;
+    }
+  })();
+  const searchConsoleInspectUrl = `https://search.google.com/search-console/inspect?resource_id=${encodeURIComponent(originForConsole)}&id=${encodeURIComponent(primary)}`;
 
   const apiKey = context.env.GOOGLE_SEARCH_API_KEY;
   const cx = context.env.GOOGLE_SEARCH_CX;
 
-  // 1. Google Custom Search JSON API가 환경변수로 설정되어 있는 경우 실제 쿼리 실행
+  // 1. Google Custom Search JSON API가 환경변수로 설정되어 있는 경우 2단계 실제 쿼리 실행
   if (apiKey && cx) {
-    try {
-      const apiUrl = `https://www.googleapis.com/customsearch/v1?key=${encodeURIComponent(apiKey)}&cx=${encodeURIComponent(cx)}&q=${encodeURIComponent(siteQuery)}`;
-      const res = await fetch(apiUrl);
-      if (res.ok) {
-        const json = await res.json() as any;
-        const totalResults = parseInt(json.searchInformation?.totalResults || '0', 10);
-        const isIndexed = totalResults > 0;
-        const firstItem = json.items?.[0];
-
-        return new Response(
-          JSON.stringify({
-            success: true,
-            isOfficialApi: true,
-            isIndexed,
-            totalResults,
-            indexedTitle: firstItem?.title || null,
-            indexedSnippet: firstItem?.snippet || null,
-            indexedLink: firstItem?.link || null,
-            googleSerpUrl,
-            titleSearchUrl
-          }),
-          { status: 200, headers: corsHeaders }
-        );
+    const queriesToTry = alternate ? [`site:${primary}`, `site:${alternate}`] : [`site:${primary}`];
+    for (const q of queriesToTry) {
+      try {
+        const apiUrl = `https://www.googleapis.com/customsearch/v1?key=${encodeURIComponent(apiKey)}&cx=${encodeURIComponent(cx)}&q=${encodeURIComponent(q)}`;
+        const res = await fetch(apiUrl);
+        if (res.ok) {
+          const json = (await res.json()) as {
+            searchInformation?: { totalResults?: string };
+            items?: Array<{ title?: string; snippet?: string; link?: string }>;
+          };
+          const totalResults = parseInt(json.searchInformation?.totalResults || '0', 10);
+          if (totalResults > 0 || q === queriesToTry[queriesToTry.length - 1]) {
+            const firstItem = json.items?.[0];
+            return new Response(
+              JSON.stringify({
+                success: true,
+                isOfficialApi: true,
+                isIndexed: totalResults > 0,
+                matchedQuery: q,
+                totalResults,
+                indexedTitle: firstItem?.title || null,
+                indexedSnippet: firstItem?.snippet || null,
+                indexedLink: firstItem?.link || null,
+                googleSerpUrl,
+                mobileSerpUrl,
+                titleSearchUrl,
+                searchConsoleInspectUrl,
+                checkedAt: new Date().toISOString(),
+              }),
+              { status: 200, headers: corsHeaders }
+            );
+          }
+        }
+      } catch {
+        // try next variant
       }
-    } catch {}
+    }
   }
 
-  // 2. API 키 미설정 시: 1-Click 구글 SERP 직통 팩트체크 데이터 반환
+  // 2. API 키 미설정 시: 1-Click 구글 SERP 팩트체크 데이터 반환
   return new Response(
     JSON.stringify({
       success: true,
       isOfficialApi: false,
-      isIndexed: null, // 직접 팩트체크 링크로 검증 안내
-      message: '공식 SERP 팩트체크 링크를 통해 구글 실시간 검색결과를 직접 대조할 수 있습니다.',
+      isIndexed: null,
+      message:
+        '실시간 본문 DOM·robots·sitemap 크롤링으로 색인 저해 요인을 정밀 진단하고, 원클릭 SERP 링크로 교차 확인합니다.',
       googleSerpUrl,
+      mobileSerpUrl,
       titleSearchUrl,
-      searchConsoleInspectUrl: `https://search.google.com/search-console/inspect?resource_id=${encodeURIComponent(targetUrl)}&id=${encodeURIComponent(targetUrl)}`
+      searchConsoleInspectUrl,
+      checkedAt: new Date().toISOString(),
     }),
     { status: 200, headers: corsHeaders }
   );

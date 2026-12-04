@@ -45,7 +45,10 @@ import {
   generateGoogleReportFromNaverPosts,
   calculateIndexSummary,
   fetchDeepPageAudit,
-  checkGoogleIndexStatus
+  checkGoogleIndexStatus,
+  applyDeepAuditToPost,
+  buildPriorityRecoveryQueue,
+  fetchRealPageSpeed
 } from '@/lib/googleSeoAnalyzer';
 import { getCurrentRankingWeekInfo } from '@/lib/blogRankingData';
 
@@ -89,18 +92,74 @@ export default function GoogleSeoLabView({
   const [isBatchChecking, setIsBatchChecking] = useState<boolean>(false);
   const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null);
   const [copiedPostId, setCopiedPostId] = useState<string | null>(null);
+  const [isMeasuringSpeed, setIsMeasuringSpeed] = useState<boolean>(false);
+  const [isRealSpeedMeasured, setIsRealSpeedMeasured] = useState<boolean>(false);
 
   const weekInfo = useMemo(() => getCurrentRankingWeekInfo(), []);
 
-  // 실제 웹페이지 DOM 초정밀 크롤링 실행 핸들러
+  // 실제 웹페이지 DOM + robots.txt + sitemap.xml 초정밀 크롤링 실행 및 O/X 상태 실시간 재계산 (v2.0)
   const handleRunDeepAudit = async (postId: string, url: string) => {
-    if (deepAudits[postId] && deepAudits[postId] !== 'error') return;
+    if (deepAudits[postId] === 'loading') return;
     setDeepAudits(prev => ({ ...prev, [postId]: 'loading' }));
     const result = await fetchDeepPageAudit(url);
     if (result) {
       setDeepAudits(prev => ({ ...prev, [postId]: result }));
+      setAnalyzedReport(prev => {
+        const nextPosts = prev.recentPosts.map(p =>
+          p.id === postId ? applyDeepAuditToPost(p, result, liveIndexChecks[postId]) : p
+        );
+        return {
+          ...prev,
+          recentPosts: nextPosts,
+          indexSummary: calculateIndexSummary(nextPosts),
+        };
+      });
     } else {
       setDeepAudits(prev => ({ ...prev, [postId]: 'error' }));
+    }
+  };
+
+  // Google 공식 PageSpeed Insights v5 실시간 실측 핸들러
+  const handleMeasureRealPageSpeed = async () => {
+    if (isMeasuringSpeed) return;
+    setIsMeasuringSpeed(true);
+    try {
+      const targetUrl = analyzedReport.url || `https://${analyzedReport.domain}`;
+      const realVitals = await fetchRealPageSpeed(targetUrl);
+      if (realVitals) {
+        setIsRealSpeedMeasured(true);
+        setAnalyzedReport(prev => {
+          const updatedItems = prev.items.map(item =>
+            item.id === 'vitals-check'
+              ? {
+                  ...item,
+                  score: realVitals.mobileScore,
+                  status: realVitals.lcpStatus === 'good' ? 'good' as const : 'warning' as const,
+                  realMetric: `구글 공식 실측 LCP ${realVitals.lcp} · 모바일 ${realVitals.mobileScore}점`,
+                  message: `구글 PageSpeed Insights 본사 서버 실측 결과: LCP ${realVitals.lcp}, CLS ${realVitals.cls}, TBT ${realVitals.fid}, 모바일 성능 ${realVitals.mobileScore}점입니다.`,
+                }
+              : item
+          );
+          const nextTotal = Math.round(updatedItems.reduce((acc, cur) => acc + cur.score, 0) / updatedItems.length);
+          const nextGrade: GoogleSeoReport['grade'] =
+            nextTotal >= 90 ? 'S' : nextTotal >= 82 ? 'A' : nextTotal >= 72 ? 'B' : nextTotal >= 60 ? 'C' : 'D';
+          return {
+            ...prev,
+            items: updatedItems,
+            totalScore: nextTotal,
+            grade: nextGrade,
+            vitals: {
+              lcp: realVitals.lcp,
+              lcpStatus: realVitals.lcpStatus,
+              fid: realVitals.fid,
+              cls: realVitals.cls,
+              mobileScore: realVitals.mobileScore,
+            },
+          };
+        });
+      }
+    } finally {
+      setIsMeasuringSpeed(false);
     }
   };
 
@@ -157,23 +216,62 @@ export default function GoogleSeoLabView({
     setUrlInput(initialNaverBlogId || 'masining');
   };
 
-  // 구글 누락/색인 일괄 실시간 점검 (실제 site:URL 팩트체크 엔드포인트 연동)
+  // 구글 누락/색인 일괄 실시간 정밀 크롤링 점검 v2.0 (3개씩 병렬 DOM+robots+sitemap+API 실측 -> O/X 즉시 재계산)
   const handleBatchIndexCheck = async () => {
     if (isBatchChecking || analyzedReport.recentPosts.length === 0) return;
 
     setIsBatchChecking(true);
-    const total = Math.min(analyzedReport.recentPosts.length, 30);
+    const postsSnapshot = analyzedReport.recentPosts.slice(0, 30);
+    const total = postsSnapshot.length;
     setBatchProgress({ current: 0, total });
 
-    for (let i = 0; i < total; i++) {
-      const post = analyzedReport.recentPosts[i];
-      try {
-        const checkRes = await checkGoogleIndexStatus(post.link, post.title);
-        if (checkRes) {
-          setLiveIndexChecks(prev => ({ ...prev, [post.id]: checkRes }));
-        }
-      } catch {}
-      setBatchProgress({ current: i + 1, total });
+    let completed = 0;
+    const concurrency = 3;
+
+    for (let i = 0; i < total; i += concurrency) {
+      const chunk = postsSnapshot.slice(i, i + concurrency);
+      const chunkResults = await Promise.all(
+        chunk.map(async (post) => {
+          const [auditRes, checkRes] = await Promise.all([
+            fetchDeepPageAudit(post.link).catch(() => null),
+            checkGoogleIndexStatus(post.link, post.title).catch(() => null),
+          ]);
+          return { postId: post.id, auditRes, checkRes };
+        })
+      );
+
+      setDeepAudits(prev => {
+        const next = { ...prev };
+        chunkResults.forEach(({ postId, auditRes }) => {
+          if (auditRes) next[postId] = auditRes;
+        });
+        return next;
+      });
+
+      setLiveIndexChecks(prev => {
+        const next = { ...prev };
+        chunkResults.forEach(({ postId, checkRes }) => {
+          if (checkRes) next[postId] = checkRes;
+        });
+        return next;
+      });
+
+      setAnalyzedReport(prev => {
+        const resultMap = new Map(chunkResults.map(r => [r.postId, r]));
+        const nextPosts = prev.recentPosts.map(p => {
+          const hit = resultMap.get(p.id);
+          if (!hit || !hit.auditRes) return p;
+          return applyDeepAuditToPost(p, hit.auditRes, hit.checkRes);
+        });
+        return {
+          ...prev,
+          recentPosts: nextPosts,
+          indexSummary: calculateIndexSummary(nextPosts),
+        };
+      });
+
+      completed += chunk.length;
+      setBatchProgress({ current: Math.min(completed, total), total });
     }
 
     setIsBatchChecking(false);
@@ -202,6 +300,16 @@ export default function GoogleSeoLabView({
     googleOfficialTools
   } = analyzedReport;
 
+  const priorityRecoveryQueue = useMemo(
+    () => buildPriorityRecoveryQueue(recentPosts),
+    [recentPosts]
+  );
+
+  const deepVerifiedCount = useMemo(
+    () => recentPosts.filter((p) => Boolean(p.diagnostic.isDeepVerified)).length,
+    [recentPosts]
+  );
+
   // 필터링된 포스팅 목록
   const filteredPosts = useMemo(() => {
     return recentPosts.filter((post) => {
@@ -229,7 +337,7 @@ export default function GoogleSeoLabView({
           <div className="flex items-center gap-2 mb-2.5 flex-wrap">
             <span className="px-3 py-1 rounded-full text-xs font-black bg-gradient-to-r from-blue-400 to-cyan-400 text-slate-950 shadow-xs flex items-center gap-1">
               <Globe size={13} />
-              <span>실시간 구글 검색엔진 색인 & 누락글 연구소</span>
+              <span>구글 누락점검 지능형 엔진 v2.0</span>
             </span>
             <span className="text-xs text-blue-200 font-bold">{weekInfo.weekText}</span>
             {isRealData ? (
@@ -422,6 +530,11 @@ export default function GoogleSeoLabView({
                   </h3>
                   <p className="text-xs opacity-90 mt-0.5">
                     도메인: <strong>{domain}</strong> · 구글 색인 달성률: <strong>{indexSummary.indexRate}%</strong> ({indexSummary.indexedCount}/{indexSummary.totalCount}건)
+                    {deepVerifiedCount > 0 && (
+                      <span className="ml-2 px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-black">
+                        실측 검증 {deepVerifiedCount}/{recentPosts.length}편
+                      </span>
+                    )}
                   </p>
                 </div>
               </div>
@@ -515,12 +628,83 @@ export default function GoogleSeoLabView({
                   {indexSummary.cannibalizationCount > 0 && (
                     <div className="flex items-center gap-1.5">
                       <div className="w-3.5 h-3.5 rounded-lg bg-orange-500" />
-                      <span className="font-bold text-orange-300">⚠️ 키워드 잠식 ({indexSummary.cannibalizationCount}건)</span>
+                      <span className="font-bold text-orange-300">⚠️ TF-IDF 팀킬 ({indexSummary.cannibalizationCount}건)</span>
                     </div>
                   )}
                 </div>
+                <span className="text-[11px] text-slate-400">
+                  💡 [실시간 일괄 점검] 시 실제 HTML·robots·sitemap·TTFB로 O/X 자동 재계산
+                </span>
               </div>
             </div>
+
+            {/* A-2.5. 🎯 지능형 v2.0 누락 복구 최우선 처방전 TOP 3 */}
+            {priorityRecoveryQueue.length > 0 && (
+              <div className="p-4 sm:p-5 bg-gradient-to-r from-rose-50/90 via-amber-50/70 to-indigo-50/70 rounded-2xl border border-rose-200/80 space-y-3">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-lg bg-rose-600 text-white text-[10px] font-black">
+                      v2.0 AI 우선순위
+                    </span>
+                    <h4 className="text-xs sm:text-sm font-black text-slate-900">
+                      🎯 지금 당장 고치면 색인 복구 효과가 가장 큰 TOP {priorityRecoveryQueue.length}
+                    </h4>
+                  </div>
+                  <span className="text-[11px] text-slate-500 font-semibold">
+                    심각도 · 최신성 · 수정 난이도 종합 산출
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                  {priorityRecoveryQueue.map((item, qIdx) => (
+                    <div
+                      key={item.postId}
+                      className="bg-white rounded-xl p-3.5 border border-slate-200/90 shadow-2xs flex flex-col justify-between gap-2"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                            item.severity === 'critical'
+                              ? 'bg-rose-600 text-white'
+                              : item.severity === 'high'
+                              ? 'bg-orange-100 text-orange-800 border border-orange-300'
+                              : 'bg-amber-100 text-amber-800 border border-amber-300'
+                          }`}>
+                            {qIdx + 1}순위 · #{item.postIndex}번 글
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFilterStatus('all');
+                              setExpandedPostId(item.postId);
+                              setDiagSubTab(prev => ({ ...prev, [item.postId]: 'dom' }));
+                              handleRunDeepAudit(item.postId, item.link);
+                            }}
+                            className="text-[10px] font-extrabold text-indigo-600 hover:text-indigo-800 underline"
+                          >
+                            정밀 진단 열기 →
+                          </button>
+                        </div>
+                        <div className="text-xs font-extrabold text-slate-900 line-clamp-1" title={item.title}>
+                          {item.title}
+                        </div>
+                        <div className="text-[11px] font-bold text-rose-700 line-clamp-1">
+                          원인: {item.reason}
+                        </div>
+                        <p className="text-[11px] text-slate-600 leading-relaxed line-clamp-2">
+                          💡 {item.actionGuide}
+                        </p>
+                      </div>
+                      {item.suggestedTitle && (
+                        <div className="pt-1.5 border-t border-slate-100 text-[10px] text-indigo-700 font-bold truncate" title={item.suggestedTitle}>
+                          ✂️ 추천 제목: {item.suggestedTitle}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* 필터 탭 & 검색창 */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2">
@@ -643,6 +827,12 @@ export default function GoogleSeoLabView({
                               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black bg-orange-100 text-orange-900 border border-orange-300 flex items-center gap-1">
                                 <Flame size={12} className="text-orange-600" />
                                 ⚠️ 키워드 잠식
+                              </span>
+                            )}
+
+                            {post.diagnostic.isDeepVerified && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-100 text-indigo-800 border border-indigo-200">
+                                ✅ 실측완료{post.deepAudit?.ttfbMs ? ` · ${post.deepAudit.ttfbMs}ms` : ''}
                               </span>
                             )}
 
@@ -829,7 +1019,12 @@ export default function GoogleSeoLabView({
                                         <div className="flex items-center gap-2">
                                           <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
                                           <span className="font-extrabold text-slate-900 text-xs">
-                                            실제 웹페이지 DOM 100% 정밀 크롤링 완료
+                                            실제 웹페이지 DOM + 6중 색인 저해 요소 실측 완료
+                                            {audit.isNaverConverted && (
+                                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px]">
+                                                네이버 모바일 실본문 파싱
+                                              </span>
+                                            )}
                                           </span>
                                         </div>
                                         <span className="text-[11px] text-indigo-700 font-bold bg-white px-2.5 py-0.5 rounded-lg border border-indigo-200">
@@ -900,7 +1095,7 @@ export default function GoogleSeoLabView({
                                             {audit.canonical.canonicalUrl ? audit.canonical.canonicalUrl.replace(/^https?:\/\//, '') : '태그 없음'}
                                           </strong>
                                           <span className="text-[10px] text-slate-500 block">
-                                            외부 인용 링크: {audit.links.externalLinksCount}개
+                                            외부 인용: {audit.links.externalLinksCount}개 · 내부: {audit.links.internalLinksCount}개
                                           </span>
                                           <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded block text-center ${
                                             audit.canonical.isCanonicalSelf
@@ -908,6 +1103,72 @@ export default function GoogleSeoLabView({
                                               : 'bg-amber-50 text-amber-700 border border-amber-200'
                                           }`}>
                                             {audit.canonical.isCanonicalSelf ? '🟢 대표 주소 수렴' : '⚠️ Canonical 점검 필요'}
+                                          </span>
+                                        </div>
+                                      </div>
+
+                                      {/* v2.0 6중 색인 차단/신뢰 실측 배지 그리드 */}
+                                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                                        <div className="p-2.5 bg-white border border-slate-200 rounded-xl text-center">
+                                          <span className="text-[10px] text-slate-400 font-bold block">robots.txt</span>
+                                          <span className={`text-[11px] font-black block mt-0.5 ${
+                                            audit.robotsTxt?.isBlocked ? 'text-rose-600' : 'text-emerald-700'
+                                          }`}>
+                                            {audit.robotsTxt?.isBlocked ? '🔴 차단됨' : audit.robotsTxt?.checked ? '🟢 허용' : '⚪ 미확인'}
+                                          </span>
+                                        </div>
+                                        <div className="p-2.5 bg-white border border-slate-200 rounded-xl text-center">
+                                          <span className="text-[10px] text-slate-400 font-bold block">sitemap.xml</span>
+                                          <span className={`text-[11px] font-black block mt-0.5 ${
+                                            audit.sitemap?.inSitemap === true
+                                              ? 'text-emerald-700'
+                                              : audit.sitemap?.inSitemap === false
+                                              ? 'text-amber-700'
+                                              : 'text-slate-500'
+                                          }`}>
+                                            {audit.sitemap?.inSitemap === true
+                                              ? '🟢 등재됨'
+                                              : audit.sitemap?.inSitemap === false
+                                              ? '🟡 미등재'
+                                              : '⚪ RSS/인덱스'}
+                                          </span>
+                                        </div>
+                                        <div className="p-2.5 bg-white border border-slate-200 rounded-xl text-center">
+                                          <span className="text-[10px] text-slate-400 font-bold block">noindex / 헤더</span>
+                                          <span className={`text-[11px] font-black block mt-0.5 ${
+                                            audit.isNoIndex || audit.xRobotsNoIndex ? 'text-rose-600' : 'text-emerald-700'
+                                          }`}>
+                                            {audit.isNoIndex || audit.xRobotsNoIndex ? '🔴 차단됨' : '🟢 색인허용'}
+                                          </span>
+                                        </div>
+                                        <div className="p-2.5 bg-white border border-slate-200 rounded-xl text-center">
+                                          <span className="text-[10px] text-slate-400 font-bold block">Soft 404</span>
+                                          <span className={`text-[11px] font-black block mt-0.5 ${
+                                            audit.isSoft404 || (audit.httpStatus && audit.httpStatus >= 400)
+                                              ? 'text-rose-600'
+                                              : 'text-emerald-700'
+                                          }`}>
+                                            {audit.isSoft404 ? '🔴 감지됨' : `🟢 HTTP ${audit.httpStatus || 200}`}
+                                          </span>
+                                        </div>
+                                        <div className="p-2.5 bg-white border border-slate-200 rounded-xl text-center">
+                                          <span className="text-[10px] text-slate-400 font-bold block">JSON-LD 스키마</span>
+                                          <span className={`text-[11px] font-black block mt-0.5 truncate ${
+                                            audit.jsonLd?.hasSchema ? 'text-emerald-700' : 'text-amber-700'
+                                          }`} title={audit.jsonLd?.types?.join(', ')}>
+                                            {audit.jsonLd?.hasSchema ? `🟢 ${audit.jsonLd.types[0] || '적용'}` : '🟡 미적용'}
+                                          </span>
+                                        </div>
+                                        <div className="p-2.5 bg-white border border-slate-200 rounded-xl text-center">
+                                          <span className="text-[10px] text-slate-400 font-bold block">실제 TTFB</span>
+                                          <span className={`text-[11px] font-black block mt-0.5 ${
+                                            (audit.ttfbMs || 0) <= 800
+                                              ? 'text-emerald-700'
+                                              : (audit.ttfbMs || 0) <= 1500
+                                              ? 'text-amber-700'
+                                              : 'text-rose-600'
+                                          }`}>
+                                            {audit.ttfbMs ? `${audit.ttfbMs}ms` : '-'}
                                           </span>
                                         </div>
                                       </div>
@@ -1040,6 +1301,31 @@ export default function GoogleSeoLabView({
                                   ))}
                                 </ul>
                               </div>
+
+                              {/* v2.0 TF-IDF 관련 글 내부 링크 추천 (고아 페이지 탈출) */}
+                              {post.diagnostic.internalLinkSuggestions && post.diagnostic.internalLinkSuggestions.length > 0 && (
+                                <div className="p-3 bg-emerald-50/70 rounded-xl border border-emerald-200 space-y-1.5">
+                                  <span className="font-extrabold text-emerald-900 block text-[11px]">
+                                    🔗 TF-IDF 주제 연관 내부 링크 추천 (서로 링크 연결 시 크롤링·체류시간 상승):
+                                  </span>
+                                  <div className="space-y-1">
+                                    {post.diagnostic.internalLinkSuggestions.map((sug, sIdx) => (
+                                      <a
+                                        key={sIdx}
+                                        href={sug.link}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border border-emerald-200/80 hover:border-emerald-400 transition-colors text-[11px]"
+                                      >
+                                        <span className="font-bold text-slate-800 truncate">{sug.title}</span>
+                                        <span className="text-[10px] font-black text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full shrink-0">
+                                          연관도 {sug.similarityPercent}%
+                                        </span>
+                                      </a>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           )}
 
@@ -1201,16 +1487,28 @@ export default function GoogleSeoLabView({
         <div className="space-y-6">
           {/* 구글 5대 테크니컬 SEO 세부 진단 리포트 */}
           <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-6">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
               <div className="flex items-center gap-2.5">
                 <FileCode2 className="text-blue-600" size={22} />
                 <h3 className="text-lg sm:text-xl font-black text-slate-900">
                   구글 5대 테크니컬 SEO 정밀 점검표
                 </h3>
               </div>
-              <span className="text-xs text-slate-400 font-medium hidden sm:block">
-                구글 검색엔진 최적화 가이드라인 100% 준수 여부
-              </span>
+              <button
+                type="button"
+                onClick={handleMeasureRealPageSpeed}
+                disabled={isMeasuringSpeed}
+                className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 text-white text-xs font-black shadow-sm flex items-center gap-1.5 self-start sm:self-auto disabled:opacity-50"
+              >
+                <Zap size={13} className={isMeasuringSpeed ? 'animate-spin' : 'text-yellow-300'} />
+                <span>
+                  {isMeasuringSpeed
+                    ? '구글 본사 서버 실측 중...'
+                    : isRealSpeedMeasured
+                    ? '✅ 구글 PageSpeed 실측 반영됨 (재측정)'
+                    : '⚡ 구글 PageSpeed 공식 실측하기'}
+                </span>
+              </button>
             </div>
 
             <div className="space-y-4">
