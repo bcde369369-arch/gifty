@@ -252,6 +252,34 @@ export const DEFAULT_OG_BANNER_PRESETS: OgBannerPreset[] = [
         '블로그 움짤 화질 깨짐·용량 초과 해결 백과사전 📚✨\n상위노출 블로거들이 쓰는 이미지 SEO 꿀팁 15편 무료 공개!\n👉 https://gifty.run/guide?utm_source=sns\n#블로그꿀팁 #움짤만들기 #블로그상위노출 #이미지SEO',
     },
   },
+  {
+    id: 'about',
+    path: '/about',
+    categoryName: '서비스 소개 (Gifty 브랜드)',
+    emoji: 'ℹ️',
+    badge: '서버 업로드 ZERO · 프라이버시 안심 설계',
+    headlineLine1: '블로거를 위한 모든 무료 도구',
+    headlineLine2: 'Gifty 올인원 크리에이터 툴킷',
+    subtitle: '움짤 변환·이웃 관리·SEO 진단·누끼따기·체험단 다이어리까지 평생 무료로',
+    chips: ['100% 브라우저 로컬처리', '가입·설치·워터마크 無', '블로거 필수 9대 도구'],
+    ctaText: 'Gifty 서비스 소개 보기 →',
+    highlightLabel: '올인원 무료 플랫폼',
+    highlightValue: '9대 도구',
+    bgFrom: '#0f172a',
+    bgVia: '#1e293b',
+    bgTo: '#334155',
+    accentColor: '#38bdf8',
+    glowColor: '#818cf8',
+    ogImageFile: 'og-about.png',
+    promoCopies: {
+      kakao:
+        '✨ 블로거라면 북마크 필수! 무료 올인원 툴킷 Gifty를 소개합니다.\n움짤 변환·AI 누끼따기·무소통 이웃 정리·블로그 SEO 진단·체험단 다이어리까지 가입 없이 100% 무료!\n👉 https://gifty.run/about?utm_source=kakao',
+      blog:
+        '블로그 운영에 필요한 움짤 제작, 배경 제거(누끼), 스티커 제작, 이웃 소통 지표, 블로그 SEO 진단, 체험단 다이어리를 한곳에 모은 100% 무료 웹 플랫폼 Gifty를 소개합니다.\n모든 파일 변환이 브라우저 내에서 안전하게 처리되어 개인정보 유출 걱정 없이 바로 사용할 수 있습니다.\n▶ Gifty 자세히 보기: https://gifty.run/about?utm_source=naver',
+      sns:
+        '블로거 필수 무료 툴 9가지를 한 번에 ✨\n움짤·누끼·스티커·이웃관리·SEO진단·체험단가계부 전부 무료!\n👉 https://gifty.run/about?utm_source=sns\n#Gifty #블로그필수사이트 #무료웹툴 #블로거추천',
+    },
+  },
 ];
 
 /** 저장된 커스텀 OG 프리셋 불러오기 (없으면 기본값 반환) */

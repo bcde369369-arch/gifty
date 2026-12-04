@@ -243,7 +243,7 @@ export default function AdminDashboard() {
             className="px-4 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5 shrink-0 transition-transform hover:scale-105 active:scale-95"
           >
             <span className="text-sm">📣</span>
-            <span>카테고리별 OG 배너 (8종)</span>
+            <span>카테고리별 OG 배너 (9종)</span>
           </a>
           <a
             href="#emoticons-section"

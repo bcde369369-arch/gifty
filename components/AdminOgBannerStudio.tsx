@@ -133,10 +133,10 @@ export default function AdminOgBannerStudio() {
           <div className="flex flex-wrap items-center gap-2">
             <Megaphone className="text-indigo-600" size={22} />
             <h3 className="text-lg font-black text-slate-900">
-              📣 카테고리별 홍보용 OG 배너 스튜디오 (8종)
+              📣 카테고리별 홍보용 OG 배너 스튜디오 (9종)
             </h3>
             <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
-              1200×630 표준 OG · 즉시 다운로드
+              1200×630 표준 OG · 3×3 전체 보기
             </span>
           </div>
           <p className="text-xs sm:text-sm text-slate-500 mt-1">
@@ -151,12 +151,12 @@ export default function AdminOgBannerStudio() {
           className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-extrabold text-xs shadow-sm flex items-center gap-1.5 shrink-0 transition-all disabled:opacity-60 self-start sm:self-auto"
         >
           <Package size={15} />
-          <span>{isDownloadingAll ? '8종 다운로드 중...' : '전체 8종 일괄 PNG 저장'}</span>
+          <span>{isDownloadingAll ? '9종 다운로드 중...' : '전체 9종 일괄 PNG 저장'}</span>
         </button>
       </div>
 
-      {/* 1. 전체 8종 카테고리 퀵 선택 그리드 */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+      {/* 1. 전체 9종 카테고리 3열 그리드 (3×3 전체 한눈에 보기) */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         {presets.map((preset) => {
           const isSelected = preset.id === selectedId;
           return (
@@ -177,25 +177,25 @@ export default function AdminOgBannerStudio() {
                   : 'border-slate-200/80 bg-slate-50/70 hover:border-indigo-300 hover:bg-white'
               }`}
             >
-              {/* 미니 배너 컬러 프리뷰 */}
+              {/* 미니 배너 컬러 프리뷰 (3열 기준 시원한 가독성) */}
               <div
-                className="w-full aspect-[1200/630] rounded-xl p-2.5 flex flex-col justify-between text-white relative overflow-hidden shadow-inner"
+                className="w-full aspect-[1200/630] rounded-xl p-3 flex flex-col justify-between text-white relative overflow-hidden shadow-inner"
                 style={{
                   background: `linear-gradient(135deg, ${preset.bgFrom}, ${preset.bgVia}, ${preset.bgTo})`,
                 }}
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-[9px] font-black bg-white/15 px-1.5 py-0.5 rounded-md backdrop-blur-sm">
-                    Gifty.
+                  <span className="text-[10px] font-black bg-white/15 px-2 py-0.5 rounded-md backdrop-blur-sm">
+                    ✨ Gifty.
                   </span>
-                  <span className="text-base leading-none drop-shadow">{preset.emoji}</span>
+                  <span className="text-xl leading-none drop-shadow">{preset.emoji}</span>
                 </div>
                 <div className="space-y-0.5">
-                  <div className="text-[10px] font-black leading-tight line-clamp-1">
+                  <div className="text-xs font-black leading-tight line-clamp-1">
                     {preset.headlineLine1}
                   </div>
                   <div
-                    className="text-[10px] font-black leading-tight line-clamp-1"
+                    className="text-xs font-black leading-tight line-clamp-1"
                     style={{ color: preset.accentColor }}
                   >
                     {preset.headlineLine2}

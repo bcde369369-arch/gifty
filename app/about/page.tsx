@@ -5,6 +5,21 @@ import { Sparkles, ShieldCheck, Zap, Lock, Heart, Award, ArrowLeft, Mail, FileTe
 export const metadata = {
   title: '서비스 소개 (About Us) - Gifty',
   description: 'Gifty의 개발 철학과 비전, 그리고 100% 브라우저 로컬 프라이버시 보호 기술을 소개합니다.',
+  openGraph: {
+    title: '블로거를 위한 모든 무료 도구 · Gifty 올인원 툴킷',
+    description: '움짤 변환·이웃 관리·SEO 진단·누끼따기·체험단 다이어리까지 평생 무료로.',
+    url: 'https://gifty.run/about',
+    siteName: 'Gifty',
+    locale: 'ko_KR',
+    type: 'website',
+    images: [{ url: '/og/og-about.png', width: 1200, height: 630, alt: 'Gifty 서비스 소개' }],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: '블로거를 위한 모든 무료 도구 · Gifty 올인원 툴킷',
+    description: '움짤 변환·이웃 관리·SEO 진단·누끼따기·체험단 다이어리까지 평생 무료로.',
+    images: ['/og/og-about.png'],
+  },
 };
 
 export default function AboutPage() {

@@ -118,14 +118,16 @@ export default function Home() {
               Gifty<span className="text-indigo-600">.</span>
             </span>
           </div>
-          <div className="hidden md:flex items-center gap-7 text-sm font-semibold text-slate-600">
-            <a href="/" className="hover:text-indigo-600 transition-colors">홈</a>
-            <a href="/guide" className="text-indigo-600 font-extrabold hover:text-indigo-700 transition-colors flex items-center gap-1">꿀팁 가이드 📚</a>
-            <a href="/blog-lab" className="text-indigo-600 font-extrabold hover:text-indigo-700 transition-colors flex items-center gap-1">블로그 연구소 🔬</a>
-            <a href="/remove-bg" className="hover:text-indigo-600 transition-colors text-purple-600 font-extrabold">이미지 스튜디오 🎨</a>
-            <a href="/neighbor" className="hover:text-emerald-700 transition-colors text-emerald-600 font-extrabold flex items-center gap-1">이웃 소통 지표 📊</a>
-            <a href="/about" className="hover:text-indigo-600 transition-colors text-slate-600">서비스 소개</a>
-            <a href="/community" className="hover:text-indigo-600 transition-colors text-slate-600 flex items-center gap-1">커뮤니티 💬</a>
+          <div className="hidden md:flex items-center gap-4 lg:gap-5 text-[13px] font-semibold text-slate-600">
+            <a href="/" className="hover:text-indigo-600 transition-colors font-bold text-slate-900">움짤 변환</a>
+            <a href="/neighbor" className="hover:text-emerald-700 transition-colors text-emerald-600 font-extrabold">이웃 소통 📊</a>
+            <a href="/blog-lab" className="text-indigo-600 font-extrabold hover:text-indigo-700 transition-colors">블로그 연구소 🔬</a>
+            <a href="/experience-diary" className="text-blue-600 font-extrabold hover:text-blue-700 transition-colors">체험단 다이어리 📓</a>
+            <a href="/sticker" className="text-pink-600 font-extrabold hover:text-pink-700 transition-colors">스티커 제작 🎨</a>
+            <a href="/remove-bg" className="hover:text-purple-700 transition-colors text-purple-600 font-extrabold">AI 누끼따기 ✂️</a>
+            <a href="/guide" className="text-amber-700 font-extrabold hover:text-amber-800 transition-colors">꿀팁 가이드 📚</a>
+            <a href="/community" className="hover:text-indigo-600 transition-colors text-slate-600">커뮤니티 💬</a>
+            <a href="/about" className="hover:text-indigo-600 transition-colors text-slate-500">소개</a>
           </div>
           <button 
             className="md:hidden text-slate-500 hover:text-slate-800"
@@ -154,26 +156,35 @@ export default function Home() {
         )}
       </nav>
 
-      {/* Mobile Quick Links (Category Bar - 모바일 전체 카테고리 노출) */}
-      <div className="md:hidden w-full bg-white border-b border-slate-200/80 p-2.5 shadow-sm z-40 relative">
+      {/* Mobile Quick Links (Category Bar - 모바일 전체 9개 카테고리 3×3 그리드 노출) */}
+      <div className="md:hidden w-full bg-white border-b border-slate-200/80 px-2.5 py-2 shadow-sm z-40 relative">
         <div className="grid grid-cols-3 gap-1.5 text-center">
-          <a href="/guide" className="flex items-center justify-center gap-1 py-2 px-1.5 bg-indigo-50 text-indigo-700 font-black text-[12px] rounded-xl border border-indigo-300 shadow-sm active:scale-95 transition-transform">
-            📚 꿀팁 가이드
+          <a href="/" className="flex items-center justify-center gap-1 py-1.5 px-1 bg-indigo-600 text-white font-black text-[11.5px] rounded-xl border border-indigo-600 shadow-sm active:scale-95 transition-transform">
+            🎬 움짤 변환
           </a>
-          <a href="/blog-lab" className="flex items-center justify-center gap-1 py-2 px-1.5 bg-indigo-50 text-indigo-700 font-black text-[12px] rounded-xl border border-indigo-200 shadow-sm active:scale-95 transition-transform">
-            🔬 블로그 연구소
-          </a>
-          <a href="/remove-bg" className="flex items-center justify-center gap-1 py-2 px-1.5 bg-purple-50 text-purple-700 font-bold text-[12px] rounded-xl border border-purple-200/60 shadow-sm active:scale-95 transition-transform">
-            🎨 스튜디오
-          </a>
-          <a href="/neighbor" className="flex items-center justify-center gap-1 py-2 px-1.5 bg-emerald-50 text-emerald-800 font-bold text-[12px] rounded-xl border border-emerald-300 shadow-sm active:scale-95 transition-transform">
+          <a href="/neighbor" className="flex items-center justify-center gap-1 py-1.5 px-1 bg-emerald-50 text-emerald-800 font-extrabold text-[11.5px] rounded-xl border border-emerald-300 shadow-sm active:scale-95 transition-transform">
             📊 이웃 소통
           </a>
-          <a href="/about" className="flex items-center justify-center gap-1 py-2 px-1.5 bg-blue-50 text-blue-700 font-bold text-[12px] rounded-xl border border-blue-200/60 shadow-sm active:scale-95 transition-transform">
-            ℹ️ 소개
+          <a href="/blog-lab" className="flex items-center justify-center gap-1 py-1.5 px-1 bg-sky-50 text-sky-800 font-extrabold text-[11.5px] rounded-xl border border-sky-200 shadow-sm active:scale-95 transition-transform">
+            🔬 블로그 연구소
           </a>
-          <a href="/community" className="flex items-center justify-center gap-1 py-2 px-1.5 bg-slate-100 text-slate-700 font-bold text-[12px] rounded-xl border border-slate-200 shadow-sm active:scale-95 transition-transform">
+          <a href="/experience-diary" className="flex items-center justify-center gap-1 py-1.5 px-1 bg-blue-50 text-blue-800 font-extrabold text-[11.5px] rounded-xl border border-blue-200 shadow-sm active:scale-95 transition-transform">
+            📓 체험단 다이어리
+          </a>
+          <a href="/sticker" className="flex items-center justify-center gap-1 py-1.5 px-1 bg-pink-50 text-pink-700 font-extrabold text-[11.5px] rounded-xl border border-pink-200 shadow-sm active:scale-95 transition-transform">
+            🎨 스티커 제작
+          </a>
+          <a href="/remove-bg" className="flex items-center justify-center gap-1 py-1.5 px-1 bg-purple-50 text-purple-700 font-extrabold text-[11.5px] rounded-xl border border-purple-200 shadow-sm active:scale-95 transition-transform">
+            ✂️ AI 누끼따기
+          </a>
+          <a href="/guide" className="flex items-center justify-center gap-1 py-1.5 px-1 bg-amber-50 text-amber-800 font-extrabold text-[11.5px] rounded-xl border border-amber-200 shadow-sm active:scale-95 transition-transform">
+            📚 꿀팁 가이드
+          </a>
+          <a href="/community" className="flex items-center justify-center gap-1 py-1.5 px-1 bg-slate-100 text-slate-700 font-bold text-[11.5px] rounded-xl border border-slate-200 shadow-sm active:scale-95 transition-transform">
             💬 커뮤니티
+          </a>
+          <a href="/about" className="flex items-center justify-center gap-1 py-1.5 px-1 bg-slate-50 text-slate-600 font-bold text-[11.5px] rounded-xl border border-slate-200/80 shadow-sm active:scale-95 transition-transform">
+            ℹ️ 서비스 소개
           </a>
         </div>
       </div>
