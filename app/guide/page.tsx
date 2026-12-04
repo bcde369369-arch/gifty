@@ -5,6 +5,21 @@ import { Sparkles, ArrowLeft, BookOpen } from 'lucide-react';
 export const metadata = {
   title: '움짤 꿀팁 백과사전 - Gifty',
   description: '블로그 트래픽과 체류시간을 늘려주는 움짤 마케팅, 고화질 GIF 제작 비법, 최적화 규격 및 테크니컬 SEO 가이드를 확인하세요.',
+  openGraph: {
+    title: '상위노출 블로거의 움짤·이미지 SEO 완벽 가이드 | Gifty',
+    description: '아이폰 라이브포토 변환, 네이버 10MB 용량 공략, 맛집 썸네일 비법까지 총정리.',
+    url: 'https://gifty.run/guide',
+    siteName: 'Gifty',
+    locale: 'ko_KR',
+    type: 'website',
+    images: [{ url: '/og/og-guide.png', width: 1200, height: 630, alt: 'Gifty 움짤 꿀팁 가이드' }],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: '상위노출 블로거의 움짤·이미지 SEO 완벽 가이드 | Gifty',
+    description: '아이폰 라이브포토 변환, 네이버 10MB 용량 공략, 맛집 썸네일 비법까지 총정리.',
+    images: ['/og/og-guide.png'],
+  },
 };
 
 const POSTS = [

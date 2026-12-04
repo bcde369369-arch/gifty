@@ -13,11 +13,20 @@ export const metadata = {
     siteName: 'Gifty',
     locale: 'ko_KR',
     type: 'website',
+    images: [
+      {
+        url: '/og/og-home.png',
+        width: 1200,
+        height: 630,
+        alt: 'Gifty - 동영상을 마법처럼 초고화질 GIF 움짤로!',
+      },
+    ],
   },
   twitter: {
     card: 'summary_large_image',
     title: 'Gifty - 마법처럼 움짤로!',
     description: '설치 없이 브라우저에서 바로 고화질 GIF를 만들어 보세요.',
+    images: ['/og/og-home.png'],
   },
   other: {
     'google-adsense-account': 'ca-pub-7186754693915211'

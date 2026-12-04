@@ -46,6 +46,7 @@ import {
   resetEmoticonsToDefault,
   CustomEmoticon,
 } from '@/lib/emoticonManager';
+import AdminOgBannerStudio from '@/components/AdminOgBannerStudio';
 
 export default function AdminDashboard() {
   const router = useRouter();
@@ -238,11 +239,18 @@ export default function AdminDashboard() {
         {/* 상단 퀵 네비게이션 탭 */}
         <div className="flex items-center gap-2 mb-8 overflow-x-auto pb-1">
           <a
+            href="#og-banners-section"
+            className="px-4 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5 shrink-0 transition-transform hover:scale-105 active:scale-95"
+          >
+            <span className="text-sm">📣</span>
+            <span>카테고리별 OG 배너 (8종)</span>
+          </a>
+          <a
             href="#emoticons-section"
-            className="px-4 py-2.5 bg-gradient-to-r from-rose-500 to-pink-600 hover:from-rose-600 hover:to-pink-700 text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5 shrink-0 transition-transform hover:scale-105 active:scale-95 animate-pulse"
+            className="px-4 py-2.5 bg-gradient-to-r from-rose-500 to-pink-600 hover:from-rose-600 hover:to-pink-700 text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5 shrink-0 transition-transform hover:scale-105 active:scale-95"
           >
             <Smile size={16} />
-            <span>🎨 자체 제작 이모티콘 관리 바로가기 (NEW ✨)</span>
+            <span>🎨 자체 제작 이모티콘 관리</span>
           </a>
           <a
             href="#visitor-stats-section"
@@ -1052,6 +1060,9 @@ export default function AdminDashboard() {
               </div>
             )}
           </section>
+
+          {/* 📣 카테고리별 홍보용 OG 배너 스튜디오 (8종) */}
+          <AdminOgBannerStudio />
 
           {/* Custom Emoticons & Mini Toolbar Management Section */}
           <section id="emoticons-section" className="bg-white p-6 sm:p-8 rounded-3xl border border-slate-200 shadow-sm space-y-6 scroll-mt-20">
