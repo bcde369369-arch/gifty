@@ -3,7 +3,7 @@
 'use client';
 
 import React, { useRef, useState, useEffect, useCallback } from 'react';
-import { convertToGif, MosaicBox } from '@/lib/ffmpeg';
+import { convertToGif, MosaicBox, HdrToneMapMode } from '@/lib/ffmpeg';
 import {
   Loader2,
   Download,
@@ -152,6 +152,7 @@ export default function VideoEditor({ videoFile, onReset }: VideoEditorProps) {
   const [playbackSpeed, setPlaybackSpeed] = useState<string>('1.0');
   const [isBoomerang, setIsBoomerang] = useState<boolean>(false);
   const [smart20mbCompress, setSmart20mbCompress] = useState<boolean>(true);
+  const [hdrToneMapMode, setHdrToneMapMode] = useState<HdrToneMapMode>('auto');
   const [videoFilter, setVideoFilter] = useState<'none' | 'grayscale' | 'sepia' | 'bright'>('none');
   const [watermarkType, setWatermarkType] = useState<'text' | 'image'>('text');
   const [textWatermark, setTextWatermark] = useState<string>('');
@@ -182,6 +183,8 @@ export default function VideoEditor({ videoFile, onReset }: VideoEditorProps) {
   const [gifSize, setGifSize] = useState<number>(0);
   const [webpUrl, setWebpUrl] = useState<string | null>(null);
   const [webpSize, setWebpSize] = useState<number | null>(null);
+  const [hdrCorrected, setHdrCorrected] = useState<boolean>(false);
+  const [hdrReason, setHdrReason] = useState<string>('');
 
   useEffect(() => {
     const url = URL.createObjectURL(videoFile);
@@ -757,6 +760,8 @@ export default function VideoEditor({ videoFile, onReset }: VideoEditorProps) {
   const handleConvert = async () => {
     setIsConverting(true);
     setProgress(0);
+    setHdrCorrected(false);
+    setHdrReason('');
     setStatusMessage('마법 부리는 중... (조금만 기다려주세요)');
     
     // Ensure duration is maximum 15 seconds
@@ -788,6 +793,7 @@ export default function VideoEditor({ videoFile, onReset }: VideoEditorProps) {
         {
           isBoomerang,
           smart20mbCompress,
+          hdrToneMapMode,
           textWatermark: watermarkType === 'text' ? textWatermark : undefined,
           mosaicBoxes: mosaicBoxes.length > 0 ? mosaicBoxes : undefined,
         }
@@ -796,6 +802,8 @@ export default function VideoEditor({ videoFile, onReset }: VideoEditorProps) {
       setGifSize(result.size);
       setWebpUrl(result.webpUrl || null);
       setWebpSize(result.webpSize || null);
+      setHdrCorrected(!!result.hdrCorrected);
+      setHdrReason(result.hdrReason || '');
     } catch (error: unknown) {
       console.error('Conversion failed', error);
       const errorMessage = error instanceof Error ? error.message : '알 수 없는 오류';
@@ -1332,7 +1340,7 @@ export default function VideoEditor({ videoFile, onReset }: VideoEditorProps) {
                 <span className="text-base">🛡️</span>
                 <div className="text-left">
                   <span className="block font-bold">네이버 블로그 20MB 칼맞춤 스마트 압축</span>
-                  <span className="block text-[10px] text-emerald-600 font-normal">정지 프레임 드랍(mpdecimate) & 240색 동적 팔레트로 20MB 미만 칼맞춤</span>
+                  <span className="block text-[10px] text-emerald-600 font-normal">256색 고화질 팔레트 유지 · 용량 초과 시에만 자동 단계 압축</span>
                 </div>
               </div>
               <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
@@ -1341,6 +1349,45 @@ export default function VideoEditor({ videoFile, onReset }: VideoEditorProps) {
                 {smart20mbCompress ? '안심 보호 ON 🟢' : 'OFF'}
               </span>
             </button>
+
+            {/* 아이폰·갤럭시 HDR 색감 자동 복원 (하얗게 뜸/탁해짐 방지) */}
+            <div className="w-full py-2.5 px-3 rounded-xl border border-amber-200 bg-gradient-to-r from-amber-50/90 via-orange-50/60 to-amber-50/90 text-xs flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-base">🎨</span>
+                  <div className="text-left">
+                    <span className="font-bold text-amber-950 flex items-center gap-1.5">
+                      <span>아이폰·갤럭시 HDR 색감 복원</span>
+                      <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-amber-500 text-white">PRO ✨</span>
+                    </span>
+                    <span className="block text-[10px] text-amber-800/80 font-normal">
+                      폰 HDR 영상 변환 시 하얗게 뜨거나 색이 탁해지는 현상을 자동 보정합니다
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {[
+                  { id: 'auto' as const, label: '자동 감지 (추천)' },
+                  { id: 'force' as const, label: '항상 보정' },
+                  { id: 'off' as const, label: '끄기' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setHdrToneMapMode(opt.id)}
+                    disabled={isConverting}
+                    className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold transition-all ${
+                      hdrToneMapMode === opt.id
+                        ? 'border-amber-600 bg-amber-500 text-white shadow-xs'
+                        : 'border-amber-200/80 bg-white text-amber-900 hover:bg-amber-100/50'
+                    } disabled:opacity-50`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
 
           {/* New Feature: Video Filter */}
@@ -1853,7 +1900,7 @@ export default function VideoEditor({ videoFile, onReset }: VideoEditorProps) {
                 className={`py-2 px-1 rounded-xl border text-center transition-all ${quality === 'normal' ? 'border-indigo-600 bg-indigo-50/80 text-indigo-700 shadow-xs ring-1 ring-indigo-500' : 'border-slate-200 text-slate-600 hover:bg-slate-50'} disabled:opacity-50`}
               >
                 <span className="block text-xs font-bold">네이버 블로그용</span>
-                <span className="text-[10px] opacity-70 leading-tight block mt-0.5">20MB 이하 보장 🎯</span>
+                <span className="text-[10px] opacity-70 leading-tight block mt-0.5">600px · 20MB 이하 🎯</span>
               </button>
               <button 
                 type="button"
@@ -1871,7 +1918,7 @@ export default function VideoEditor({ videoFile, onReset }: VideoEditorProps) {
                 className={`py-2 px-1 rounded-xl border text-center transition-all ${quality === 'high' ? 'border-indigo-600 bg-indigo-50/80 text-indigo-700 shadow-xs ring-1 ring-indigo-500' : 'border-slate-200 text-slate-600 hover:bg-slate-50'} disabled:opacity-50`}
               >
                 <span className="block text-xs font-bold">초고화질</span>
-                <span className="text-[10px] opacity-70 leading-tight block mt-0.5">선명한 640px</span>
+                <span className="text-[10px] opacity-70 leading-tight block mt-0.5">초선명 720px · 256색</span>
               </button>
               <button 
                 type="button"
@@ -1935,15 +1982,20 @@ export default function VideoEditor({ videoFile, onReset }: VideoEditorProps) {
             완성되었습니다!
           </div>
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={gifUrl} alt="Converted GIF" className="max-w-full h-auto max-h-[200px] rounded-lg shadow-md border border-slate-200" />
+          <img src={gifUrl} alt="Converted GIF" className="max-w-full h-auto max-h-[300px] rounded-lg shadow-md border border-slate-200" />
           
           <div className="w-full bg-indigo-50 border border-indigo-100 rounded-xl p-5 shadow-sm animate-in fade-in duration-300">
             <div className="flex flex-col gap-3">
-              <div className="flex justify-between items-center mb-1">
-                <h4 className="text-sm font-bold text-indigo-900 flex items-center gap-1.5">
+              <div className="flex justify-between items-center mb-1 flex-wrap gap-2">
+                <h4 className="text-sm font-bold text-indigo-900 flex items-center gap-1.5 flex-wrap">
                   <span>✨ 변환 성공!</span>
+                  {hdrCorrected && (
+                    <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-amber-500 text-white shadow-2xs">
+                      🎨 HDR 색감 복원됨
+                    </span>
+                  )}
                   {isBoomerang && (
-                    <span className="px-1.5 py-0.2 rounded text-[10px] font-black bg-purple-600 text-white">
+                    <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-purple-600 text-white">
                       부메랑 🔁
                     </span>
                   )}
@@ -1954,11 +2006,26 @@ export default function VideoEditor({ videoFile, onReset }: VideoEditorProps) {
                   </span>
                   {webpSize && (
                     <span className="text-xs font-bold px-2 py-1 rounded-full bg-emerald-100 text-emerald-700">
-                      WebP: {(webpSize / (1024 * 1024)).toFixed(2)} MB ✨
+                      WebP (트루컬러): {(webpSize / (1024 * 1024)).toFixed(2)} MB ✨
                     </span>
                   )}
                 </div>
               </div>
+
+              {hdrCorrected && (
+                <p className="text-xs text-amber-900 bg-amber-50/90 p-2.5 rounded-lg border border-amber-200 font-medium flex items-center gap-1.5">
+                  <span>🎨</span>
+                  <span>
+                    <strong>{hdrReason || '모바일 HDR'}</strong> 영상을 감지해 하얗게 뜨거나 탁해지는 색감을 원본 기준으로 자동 복원했습니다.
+                  </span>
+                </p>
+              )}
+
+              {!hdrCorrected && hdrToneMapMode !== 'force' && (
+                <p className="text-[11px] text-slate-600 bg-white/80 p-2 rounded-lg border border-slate-200/80">
+                  💡 만약 결과물 색감이 휴대폰 원본보다 하얗게 뜨거나 탁해 보인다면, 위 옵션에서 <strong>[HDR 색감 복원 → 항상 보정]</strong>을 선택해 다시 변환해 보세요!
+                </p>
+              )}
               
               {gifSize > 20 * 1024 * 1024 && (
                 <p className="text-xs text-red-600 bg-red-50 p-2 rounded-lg border border-red-100 font-medium">
