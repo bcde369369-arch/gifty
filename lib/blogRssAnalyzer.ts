@@ -1,8 +1,9 @@
 /**
- * G-Inspect™ 차세대 네이버 블로그 실시간 정밀 진단 & 랭킹 엔진
- * 1단계: 네이버 공식 블로그 탭(ssc=tab.blog.all) 문서 색인(인덱싱) 검사
- * 2단계: 네이버 모바일 스마트블록/VIEW(where=m_view) 실시간 키워드 순위 검사
- * 3단계: 색인 완료 여부 vs 스마트블록 미반영(순위 밖) 정밀 분리 판정
+ * G-Inspect™ v2.0 차세대 네이버 블로그 실시간 정밀 진단 · 경쟁 비교 · 스냅샷 추적 엔진
+ * - 최대 100편(RSS + PostTitleListAsync) 실시간 확장 수집
+ * - 3단계 네이버 색인 vs 스마트블록 분리 진단 + 상위 1~3위 경쟁글 1:1 스펙 비교
+ * - 실본문 딥-크롤링(naver-post-audit) 연동: 실제 글자수·이미지·GIF·금칙어·형태소·외부링크·댓글/공감
+ * - 브라우저 스냅샷 히스토리(localStorage) 기반 직전 진단 대비 순위 변동(Diff) 추적
  */
 
 import { calculateMyBlogRankEstimate } from '@/lib/blogRankingData';
@@ -11,15 +12,87 @@ export type PostRankStatus =
   | 'rank1'             // 🥇 최상단 1위
   | 'rank2_5'           // 🏆 상위 1페이지 (2~5위)
   | 'rank6_30'          // 🥈 노출권 (6~30위)
-  | 'rank2_30'          // 레거시 호환 (2~30위)
-  | 'rank30plus'        // 레거시 호환 (30위 밖)
-  | 'smartblock_miss'   // 🟡 색인 정상 / 스마트블록 미반영 (외부 사이트에서 단순 누락으로 오판정하기 쉬운 상태)
-  | 'total_missing'     // 🔴 완전 누락 (네이버 미색인 / 검색 불가)
+  | 'rank2_30'          // 레거시 호환
+  | 'rank30plus'        // 레거시 호환
+  | 'smartblock_miss'   // 🟡 색인 정상 / 스마트블록 미반영
+  | 'total_missing'     // 🔴 완전 누락 (네이버 미색인)
   | 'missing'           // 레거시 호환
   | 'pending';          // ⚪ 실시간 진단 대기
 
+export interface CompetitorSpec {
+  rank: number;
+  blogId: string;
+  url: string;
+  title: string;
+  charCount: number;
+  imageCount: number;
+  gifCount: number;
+  videoCount: number;
+  isMyBlog: boolean;
+}
+
+export interface CompetitorAvg {
+  charCount: number;
+  imageCount: number;
+  gifCount: number;
+  videoCount: number;
+  sampleCount: number;
+}
+
+export interface NaverPostDeepAudit {
+  url: string;
+  crawledUrl: string;
+  blogId: string;
+  logNo: string;
+  title: string;
+  ttfbMs: number;
+  charCountWithSpaces: number;
+  charCountWithoutSpaces: number;
+  imageCount: number;
+  gifCount: number;
+  videoCount: number;
+  missingAltCount: number;
+  paragraphCount: number;
+  avgParagraphLength: number;
+  longParagraphCount: number;
+  headingCount: number;
+  quoteCount: number;
+  likes: number | null;
+  comments: number | null;
+  dwellSeconds: number;
+  titleBodyMatchRate: number;
+  targetKeyword: string;
+  targetKeywordCount: number;
+  topKeywords: Array<{ word: string; count: number; density: number; isOverused: boolean }>;
+  overusedKeywords: Array<{ word: string; count: number; density: number; isOverused: boolean }>;
+  detectedRisks: Array<{ word: string; category: string; count: number }>;
+  internalNaverLinksCount: number;
+  outboundLinksCount: number;
+  outboundLinks: string[];
+  riskyAffiliateLinks: string[];
+  hasDisclosure: boolean;
+  matchedDisclosures: string[];
+  tags: string[];
+  qualityScore: number;
+  prescriptions: Array<{
+    severity: 'critical' | 'warning' | 'good';
+    area: string;
+    message: string;
+    action?: string;
+  }>;
+}
+
+export interface SnapshotRankDiff {
+  prevStatus: PostRankStatus;
+  prevRank: number | null;
+  deltaRank: number | null; // 양수 = 순위 상승, 음수 = 하락
+  changeType: 'up' | 'down' | 'new_top' | 'dropped' | 'recovered' | 'same' | 'new';
+  label: string;
+}
+
 export interface PostAnalysisItem {
   id: string;
+  logNo?: string;
   status: 'good' | 'warning' | 'bad';
   statusText: string;
   title: string;
@@ -27,9 +100,12 @@ export interface PostAnalysisItem {
   charCount: number;
   imageCount: number;
   gifCount: number;
+  videoCount?: number;
   dwellSeconds: number;
-  comments: number;
-  likes: number;
+  comments: number | null;
+  likes: number | null;
+  isRealMetrics?: boolean; // 실본문 딥진단 완료 여부
+  isRssEstimated?: boolean; // RSS 요약 기반 추정 여부
   postType: '맛집/여행' | '경제/재테크' | 'IT/리뷰' | '일상';
   dwellWarning?: string;
   link?: string;
@@ -43,25 +119,47 @@ export interface PostAnalysisItem {
   rankText?: string;
   statusBadge?: string;
   diagnosticNote?: string;
-  naverSearchUrl?: string; // 모바일 스마트블록 키워드 검색 링크
-  naverBlogSearchUrl?: string; // 네이버 블로그탭 제목 색인 검사 링크
+  detectedSection?: string;
+  naverSearchUrl?: string;
+  naverBlogSearchUrl?: string;
+  deepAudit?: NaverPostDeepAudit | null;
+  competitors?: CompetitorSpec[];
+  competitorAvg?: CompetitorAvg | null;
+  rankDiff?: SnapshotRankDiff | null;
+}
+
+export interface RewritePriorityItem {
+  postId: string;
+  postIndex: number;
+  title: string;
+  link?: string;
+  severity: 'critical' | 'high' | 'medium';
+  badge: string;
+  reason: string;
+  action: string;
 }
 
 export interface BlogAnalysisResult {
   blogId: string;
+  blogNo?: string;
   nickname: string;
   category: string;
   avatarUrl: string;
+  isRealData?: boolean;
   neighborCount: number;
   postCount: number;
   totalVisitors: number;
   avgDailyVisitors: number;
   monthlyPostCount: number;
+  topicConsistency: number; // C-Rank 주제 집중도 (%)
+  avgCharCount: number;
+  avgImageCount: number;
+  gifUsageRate: number; // 움짤 활용률 (%)
   scraps: number;
   createdDate: string;
   firstPostDate: string;
-  gScoreRank: number; // 전국 네이버 블로그 G-Score™ 통합 랭킹
-  blaiRank?: number; // legacy alias
+  gScoreRank: number;
+  blaiRank?: number;
   exposedKeywords: number;
   legacyLevel: string;
   legacyLevelScore: number;
@@ -91,6 +189,30 @@ export interface BlogAnalysisResult {
     beautyExperienceRate: number;
     feeExperienceRate: number;
   };
+  snapshotMeta?: {
+    prevSavedAt: string | null;
+    improvedCount: number;
+    droppedCount: number;
+    newMissingCount: number;
+  };
+}
+
+export interface NaverRankResult {
+  keyword: string;
+  blogId: string;
+  isIndexed: boolean;
+  indexedRank: number | null;
+  detectedRank: number | null;
+  rankStatus: PostRankStatus;
+  rankText: string;
+  statusBadge: string;
+  diagnosticNote: string;
+  detectedSection?: string;
+  detectedLink?: string | null;
+  naverSearchUrl: string;
+  naverBlogSearchUrl: string;
+  competitors?: CompetitorSpec[];
+  competitorAvg?: CompetitorAvg | null;
 }
 
 /** 다양한 형태의 네이버 블로그 URL 및 아이디에서 순수 ID 정밀 추출 */
@@ -98,7 +220,6 @@ export function extractNaverBlogId(rawInput: string): string {
   if (!rawInput) return '';
   let str = rawInput.trim();
 
-  // 1. URL 형태인 경우 쿼리 파라미터 또는 경로 추출
   if (str.includes('blog.naver.com')) {
     try {
       const urlObj = new URL(str.startsWith('http') ? str : `https://${str}`);
@@ -114,16 +235,18 @@ export function extractNaverBlogId(rawInput: string): string {
     }
   }
 
-  // 2. 모바일/PC URL 접두사 및 프로토콜 제거
   str = str.replace(/https?:\/\/(m\.)?blog\.naver\.com\//i, '');
   str = str.split('/')[0].split('?')[0];
   return str.replace(/[^a-zA-Z0-9_-]/g, '');
 }
 
-/** 발행일 날짜 포맷 (YYYY.MM.DD 형식: 예: 2026.11.03) */
+/** 발행일 날짜 포맷 (YYYY.MM.DD) */
 export function formatPublishDate(pubDateStr: string, fallbackOffsetDays = 0): string {
   try {
     if (pubDateStr) {
+      if (/^\d{4}\.\d{2}\.\d{2}$/.test(pubDateStr.trim())) {
+        return pubDateStr.trim();
+      }
       const pubDate = new Date(pubDateStr);
       if (!isNaN(pubDate.getTime())) {
         const y = pubDate.getFullYear();
@@ -142,12 +265,6 @@ export function formatPublishDate(pubDateStr: string, fallbackOffsetDays = 0): s
   return `${y}.${m}.${d}`;
 }
 
-/** 하위 호환용 상대 시간 함수 (YYYY.MM.DD 형식 반환) */
-function formatRelativeTime(pubDateStr: string, fallbackOffsetDays = 0): string {
-  return formatPublishDate(pubDateStr, fallbackOffsetDays);
-}
-
-/** 텍스트에서 명사/키워드 추출 */
 function extractKeywords(title: string, bodyText: string): string[] {
   const combined = `${title} ${bodyText}`.replace(/[^가-힣a-zA-Z0-9\s]/g, ' ');
   const words = combined.split(/\s+/).filter((w) => w.length >= 2);
@@ -168,17 +285,20 @@ function extractKeywords(title: string, bodyText: string): string[] {
     .map(([w]) => w);
 }
 
-/** 포스팅 제목에서 다중 지능형 키워드 후보 정밀 추출 (1순위 메인 키워드 + 다중 후보) */
-export function extractSmartKeywords(title: string, fallbackKeywords: string[] = []): { main: string; candidates: string[] } {
+export function extractSmartKeywords(
+  title: string,
+  fallbackKeywords: string[] = []
+): { main: string; candidates: string[] } {
   if (!title) return { main: '', candidates: [] };
 
-  // 1. 대괄호/소괄호 안 추출 (브랜드, 핵심 키워드가 종종 괄호에 있음)
   const bracketMatches = Array.from(title.matchAll(/\[([^\]]+)\]|\(([^)]+)\)/g))
-    .map(m => (m[1] || m[2]).trim())
+    .map((m) => (m[1] || m[2]).trim())
     .filter(Boolean);
 
-  // 2. 쉼표(,), 슬래시(/), 파이프(|), 마침표 등으로 자연스러운 구문 분리
-  const rawSegments = title.split(/[,/|·+&~]/).map(s => s.trim()).filter(Boolean);
+  const rawSegments = title
+    .split(/[,/|·+&~]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
 
   const stopWords = new Set([
     '솔직', '후기', '리뷰', '내돈내산', '추천', '총정리', '정리', '모음',
@@ -190,10 +310,11 @@ export function extractSmartKeywords(title: string, fallbackKeywords: string[] =
 
   const candidates: string[] = [];
 
-  // 구문별로 2~3단어 조합 후보 생성
   for (const seg of rawSegments) {
-    const cleanSeg = seg.replace(/\[[^\]]+\]|\([^\)]+\)/g, ' ').replace(/[~!@#$%^&*()_+|<>?:{}`,./;=]/g, ' ');
-    const words = cleanSeg.split(/\s+/).filter(w => w.length >= 2 && !stopWords.has(w));
+    const cleanSeg = seg
+      .replace(/\[[^\]]+\]|\([^)]+\)/g, ' ')
+      .replace(/[~!@#$%^&*()_+|<>?:{}`,./;=]/g, ' ');
+    const words = cleanSeg.split(/\s+/).filter((w) => w.length >= 2 && !stopWords.has(w));
     if (words.length >= 2) {
       candidates.push(words.slice(0, 3).join(' '));
       if (words.length >= 3) {
@@ -204,7 +325,6 @@ export function extractSmartKeywords(title: string, fallbackKeywords: string[] =
     }
   }
 
-  // 괄호 안 키워드 추가
   for (const b of bracketMatches) {
     const cleanB = b.replace(/[~!@#$%^&*()_+|<>?:{}`,./;=]/g, ' ').trim();
     if (cleanB.length >= 2 && !stopWords.has(cleanB)) {
@@ -212,51 +332,47 @@ export function extractSmartKeywords(title: string, fallbackKeywords: string[] =
     }
   }
 
-  // 폴백 키워드 추가
   if (fallbackKeywords && fallbackKeywords.length >= 2) {
     candidates.push(fallbackKeywords.slice(0, 2).join(' '));
   }
 
-  // 중복 제거 및 유효성 필터
-  const uniqueCandidates = Array.from(new Set(candidates)).filter(c => c.length >= 2);
-
-  // 영문/외래어/약어(IWMI, ETF 등)가 포함된 키워드 우선 가중치
+  const uniqueCandidates = Array.from(new Set(candidates)).filter((c) => c.length >= 2);
   const scored = uniqueCandidates.sort((a, b) => {
     const aHasSpecial = /[a-zA-Z0-9]{2,}/.test(a) ? 2 : 0;
     const bHasSpecial = /[a-zA-Z0-9]{2,}/.test(b) ? 2 : 0;
-    return (bHasSpecial + (b.length >= 4 && b.length <= 15 ? 1 : 0)) -
-           (aHasSpecial + (a.length >= 4 && a.length <= 15 ? 1 : 0));
+    return (
+      bHasSpecial +
+      (b.length >= 4 && b.length <= 15 ? 1 : 0) -
+      (aHasSpecial + (a.length >= 4 && a.length <= 15 ? 1 : 0))
+    );
   });
 
-  const main = scored[0] || extractMainSearchKeyword(title, fallbackKeywords);
+  const main = scored[0] || title.slice(0, 15);
   return {
     main,
-    candidates: scored.slice(0, 5)
+    candidates: scored.slice(0, 5),
   };
 }
 
-/** 하위 호환용 단일 메인 키워드 추출 함수 */
 export function extractMainSearchKeyword(title: string, fallbackKeywords: string[] = []): string {
   const result = extractSmartKeywords(title, fallbackKeywords);
   return result.main || title.slice(0, 15);
 }
 
-export interface NaverRankResult {
-  keyword: string;
-  blogId: string;
-  isIndexed: boolean;
-  indexedRank: number | null;
-  detectedRank: number | null;
-  rankStatus: PostRankStatus;
-  rankText: string;
-  statusBadge: string;
-  diagnosticNote: string;
-  detectedLink?: string | null;
-  naverSearchUrl: string;
-  naverBlogSearchUrl: string;
+function classifyPostType(title: string, rawCat: string): '맛집/여행' | '경제/재테크' | 'IT/리뷰' | '일상' {
+  const text = `${title} ${rawCat}`;
+  if (/맛집|카페|식당|고기|여행|숙소|호텔|바다|제주|속초|강릉|빵|디저트|캠핑/.test(text)) {
+    return '맛집/여행';
+  }
+  if (/배당|주식|ETF|투자|퀀트|노후|연금|부동산|금리|환율|적금|절세|ISA|IRP/.test(text)) {
+    return '경제/재테크';
+  }
+  if (/IT|아이폰|갤럭시|앱|컴퓨터|가전|전자기기|리뷰|기능|AI|챗GPT|노트북|키보드/.test(text)) {
+    return 'IT/리뷰';
+  }
+  return '일상';
 }
 
-/** HTML에서 네이버 블로그 링크 순서대로 추출 */
 function extractLinksFromHtml(html: string): string[] {
   const linkRegex = /<a[^>]+href=["'](https?:\/\/(?:m\.)?blog\.naver\.com\/[^"']+)["'][^>]*>/gi;
   const uniqueLinks: string[] = [];
@@ -274,9 +390,10 @@ function extractLinksFromHtml(html: string): string[] {
   return uniqueLinks;
 }
 
-/** 링크 목록에서 블로그 ID 또는 글 URL 순위 검색 */
 function matchRank(links: string[], blogId: string, targetUrl: string): number | null {
-  const cleanTarget = targetUrl ? targetUrl.replace('m.blog.naver.com', 'blog.naver.com').split('?')[0].toLowerCase() : '';
+  const cleanTarget = targetUrl
+    ? targetUrl.replace('m.blog.naver.com', 'blog.naver.com').split('?')[0].toLowerCase()
+    : '';
   const cleanBlogId = blogId.toLowerCase();
 
   for (let i = 0; i < links.length; i++) {
@@ -287,33 +404,68 @@ function matchRank(links: string[], blogId: string, targetUrl: string): number |
   return null;
 }
 
-/** 네이버 실시간 검색 노출 & 색인 3단계 정밀 진단 (엣지 API -> 정밀 프록시 체인) */
+/** 실본문 초정밀 딥-진단 API 호출 (/api/naver-post-audit) */
+export async function fetchNaverPostDeepAudit(
+  postUrl: string,
+  keyword?: string
+): Promise<NaverPostDeepAudit | null> {
+  if (!postUrl || !postUrl.includes('blog.naver.com')) return null;
+  try {
+    const apiUrl = `/api/naver-post-audit?url=${encodeURIComponent(postUrl)}&keyword=${encodeURIComponent(
+      keyword || ''
+    )}`;
+    const res = await fetch(apiUrl);
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (json?.success && json.data) {
+      return json.data as NaverPostDeepAudit;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+/** 네이버 실시간 검색 노출 & 색인 3단계 정밀 진단 + (옵션) 상위 1~3위 경쟁글 비교 */
 export async function checkNaverPostRank(
   blogId: string,
-  post: { title: string; link?: string; searchKeyword?: string }
+  post: { title: string; link?: string; searchKeyword?: string },
+  options?: { compareTop?: boolean }
 ): Promise<NaverRankResult> {
   const keyword = post.searchKeyword || extractMainSearchKeyword(post.title);
   const targetUrl = post.link || '';
   const title = post.title || '';
+  const compareParam = options?.compareTop ? '&compareTop=1' : '';
 
-  const naverBlogSearchUrl = `https://search.naver.com/search.naver?ssc=tab.blog.all&sm=tab_jum&query=${encodeURIComponent(title || keyword)}`;
-  const naverSearchUrl = `https://m.search.naver.com/search.naver?where=m_view&sm=mtb_jum&query=${encodeURIComponent(keyword)}`;
+  const naverBlogSearchUrl = `https://search.naver.com/search.naver?ssc=tab.blog.all&sm=tab_jum&query=${encodeURIComponent(
+    title || keyword
+  )}`;
+  const naverSearchUrl = `https://m.search.naver.com/search.naver?where=m_view&sm=mtb_jum&query=${encodeURIComponent(
+    keyword
+  )}`;
 
-  // 1. Cloudflare Pages 엣지 API 우선 호출 (정밀 3단계 진단)
+  // 1. Cloudflare Pages 엣지 API 우선 호출
   try {
-    const edgeApiUrl = `/api/naver-search-rank?keyword=${encodeURIComponent(keyword)}&title=${encodeURIComponent(title)}&blogId=${encodeURIComponent(blogId)}&targetUrl=${encodeURIComponent(targetUrl)}`;
+    const edgeApiUrl = `/api/naver-search-rank?keyword=${encodeURIComponent(keyword)}&title=${encodeURIComponent(
+      title
+    )}&blogId=${encodeURIComponent(blogId)}&targetUrl=${encodeURIComponent(targetUrl)}${compareParam}`;
     const res = await fetch(edgeApiUrl);
     if (res.ok) {
       const json = await res.json();
       if (json && json.success && json.data) {
-        return json.data as NaverRankResult;
+        const d = json.data;
+        return {
+          ...d,
+          naverSearchUrl: d.naverSearchUrl || d.naverSmartblockSearchUrl || naverSearchUrl,
+          naverBlogSearchUrl: d.naverBlogSearchUrl || naverBlogSearchUrl,
+        } as NaverRankResult;
       }
     }
   } catch {
-    // 엣지 API 미동작(로컬 개발 등) 시 프록시 정밀 체인으로 폴백
+    // fallback to proxy
   }
 
-  // 2. 외부 프록시 체인을 통한 2단계 직접 크롤링 (색인 확인 + 모바일 VIEW 확인)
+  // 2. 로컬 개발 환경 백업 프록시 체인
   const proxyBuilders = [
     (target: string) => `https://api.allorigins.win/raw?url=${encodeURIComponent(target)}`,
     (target: string) => `https://corsproxy.io/?url=${encodeURIComponent(target)}`,
@@ -325,34 +477,22 @@ export async function checkNaverPostRank(
 
   for (const proxyFn of proxyBuilders) {
     try {
-      // 2-1: 블로그 탭 색인 검사 (제목 검색)
-      const indexReqUrl = proxyFn(naverBlogSearchUrl);
-      const ctrl1 = new AbortController();
-      const t1 = setTimeout(() => ctrl1.abort(), 2000);
-      const r1 = await fetch(indexReqUrl, { signal: ctrl1.signal });
-      clearTimeout(t1);
+      const [r1, r2] = await Promise.all([
+        fetch(proxyFn(naverBlogSearchUrl)).catch(() => null),
+        fetch(proxyFn(naverSearchUrl)).catch(() => null),
+      ]);
 
-      if (r1.ok) {
+      if (r1 && r1.ok) {
         const html = await r1.text();
-        const links = extractLinksFromHtml(html);
-        indexedRank = matchRank(links, blogId, targetUrl);
+        indexedRank = matchRank(extractLinksFromHtml(html), blogId, targetUrl);
         isIndexed = indexedRank !== null;
       }
 
-      // 2-2: 스마트블록/VIEW 순위 검사 (키워드 검색)
-      const viewReqUrl = proxyFn(naverSearchUrl);
-      const ctrl2 = new AbortController();
-      const t2 = setTimeout(() => ctrl2.abort(), 2000);
-      const r2 = await fetch(viewReqUrl, { signal: ctrl2.signal });
-      clearTimeout(t2);
-
-      if (r2.ok) {
+      if (r2 && r2.ok) {
         const html = await r2.text();
-        const links = extractLinksFromHtml(html);
-        detectedRank = matchRank(links, blogId, targetUrl);
+        detectedRank = matchRank(extractLinksFromHtml(html), blogId, targetUrl);
       }
 
-      // 상태 판정
       let rankStatus: PostRankStatus = 'smartblock_miss';
       let rankText = '스마트블록 미반영';
       let statusBadge = '색인 정상 / 순위 밖';
@@ -377,7 +517,7 @@ export async function checkNaverPostRank(
         rankStatus = 'smartblock_miss';
         rankText = '스마트블록 미반영';
         statusBadge = '색인 정상 / 순위 밖';
-        diagnosticNote = '색인은 정상 완료되었으나 해당 키워드로 스마트블록 30위 밖입니다. (외부 툴에서 단순 누락으로 오판정하기 쉬운 상태)';
+        diagnosticNote = '색인은 정상 완료되었으나 해당 키워드로 스마트블록 30위 밖입니다.';
       } else {
         rankStatus = 'total_missing';
         rankText = '완전 누락';
@@ -395,15 +535,15 @@ export async function checkNaverPostRank(
         rankText,
         statusBadge,
         diagnosticNote,
+        detectedSection: '모바일 VIEW · 블로그',
         naverSearchUrl,
         naverBlogSearchUrl,
       };
     } catch {
-      // 다음 프록시 시도
+      // next proxy
     }
   }
 
-  // 3. 통신 지연 시 가짜 데이터 대신 정직한 '미진단/재시도' 상태 반환
   return {
     keyword,
     blogId,
@@ -419,7 +559,359 @@ export async function checkNaverPostRank(
   };
 }
 
-/** 카테고리별 현실적인 네이버 블로그 포스팅 템플릿 풀 */
+/** 실시간 네이버 블로그 데이터 통합 수집기 (최대 100편: RSS + PostTitleListAsync 병합) */
+export async function fetchRealNaverBlogAnalysis(
+  rawIdOrUrl: string,
+  limit: 30 | 50 | 100 = 50
+): Promise<BlogAnalysisResult | null> {
+  const id = extractNaverBlogId(rawIdOrUrl);
+  if (!id) return null;
+
+  try {
+    const edgeRes = await fetch(`/api/naver-rss?blogId=${encodeURIComponent(id)}&limit=${limit}`).catch(() => null);
+    if (edgeRes && edgeRes.ok) {
+      const json = await edgeRes.json().catch(() => null);
+      if (json?.success && (json.data?.xml || (json.data?.extraPosts && json.data.extraPosts.length > 0))) {
+        const realData = parseNaverRssXml(json.data.xml || '', id, {
+          blogNo: json.data.blogNo,
+          nickname: json.data.nickname,
+          blogTitle: json.data.blogTitle,
+          neighborCount: json.data.neighborCount,
+          totalVisitors: json.data.totalVisitors,
+          todayVisitors: json.data.todayVisitors,
+          extraPosts: json.data.extraPosts || [],
+          limit,
+        });
+        if (realData && realData.posts.length > 0) {
+          return realData;
+        }
+      }
+    }
+
+    // 로컬 개발 백업 프록시
+    const targetRssUrl = `https://rss.blog.naver.com/${id}.xml`;
+    const proxyUrls = [
+      `https://api.allorigins.win/raw?url=${encodeURIComponent(targetRssUrl)}`,
+      `https://corsproxy.io/?${encodeURIComponent(targetRssUrl)}`,
+    ];
+
+    for (const proxyUrl of proxyUrls) {
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 1600);
+        const res = await fetch(proxyUrl, { signal: controller.signal });
+        clearTimeout(timeoutId);
+
+        if (res.ok) {
+          const xml = await res.text();
+          if (xml && xml.includes('<item>')) {
+            const realData = parseNaverRssXml(xml, id, { limit });
+            if (realData && realData.posts.length > 0) {
+              return realData;
+            }
+          }
+        }
+      } catch {
+        // next proxy
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return null;
+}
+
+/** 타일 통계 + 실측 노출률 기반 레이더/등급 재집계 */
+export function recomputeBlogMetricsFromLiveRanks(
+  blogData: BlogAnalysisResult,
+  updatedPosts: PostAnalysisItem[]
+): BlogAnalysisResult {
+  const tilePosts = updatedPosts.slice(0, 30);
+  const recent30Tiles: PostRankStatus[] = [];
+  let rank1Count = 0;
+  let rank2_30Count = 0;
+  let smartblockMissCount = 0;
+  let totalMissingCount = 0;
+  let pendingCount = 0;
+
+  let checkedTotal = 0;
+  let exposedTotal = 0;
+
+  for (const p of updatedPosts) {
+    const st = p.naverRankStatus || 'pending';
+    if (st !== 'pending') {
+      checkedTotal++;
+      if (st === 'rank1' || st === 'rank2_5' || st === 'rank6_30' || st === 'rank2_30') {
+        exposedTotal++;
+      }
+    }
+  }
+
+  for (let i = 0; i < tilePosts.length; i++) {
+    const rStatus = tilePosts[i]?.naverRankStatus || 'pending';
+    recent30Tiles.push(rStatus);
+    if (rStatus === 'rank1') rank1Count++;
+    else if (rStatus === 'rank2_5' || rStatus === 'rank6_30' || rStatus === 'rank2_30') rank2_30Count++;
+    else if (rStatus === 'smartblock_miss' || rStatus === 'rank30plus') smartblockMissCount++;
+    else if (rStatus === 'total_missing' || rStatus === 'missing') totalMissingCount++;
+    else pendingCount++;
+  }
+
+  // 실측 노출률이 확보되면 노출 점수와 종합 밸런스에 즉시 반영
+  let nextExposure = blogData.radarScores.exposure;
+  let nextLegacyScore = blogData.legacyLevelScore;
+  if (checkedTotal >= 5) {
+    const exposureRate = exposedTotal / checkedTotal;
+    nextExposure = Math.min(99, Math.max(25, Math.round(exposureRate * 100)));
+    nextLegacyScore = Math.min(
+      96,
+      Math.max(20, Math.round(blogData.legacyLevelScore * 0.6 + nextExposure * 0.4))
+    );
+  }
+
+  const nextLegacyLevel =
+    nextLegacyScore >= 85
+      ? '최적화'
+      : nextLegacyScore >= 72
+      ? '준최5'
+      : nextLegacyScore >= 60
+      ? '준최4'
+      : nextLegacyScore >= 48
+      ? '준최3'
+      : nextLegacyScore >= 36
+      ? '준최2'
+      : '일반';
+
+  const avgChar = Math.round(
+    updatedPosts.reduce((acc, cur) => acc + cur.charCount, 0) / Math.max(1, updatedPosts.length)
+  );
+  const avgImg = Number(
+    (updatedPosts.reduce((acc, cur) => acc + cur.imageCount, 0) / Math.max(1, updatedPosts.length)).toFixed(1)
+  );
+  const gifUsageRate = Math.round(
+    (updatedPosts.filter((p) => p.gifCount > 0).length / Math.max(1, updatedPosts.length)) * 100
+  );
+
+  const r = {
+    ...blogData.radarScores,
+    exposure: nextExposure,
+  };
+  r.totalBalance = Math.round((r.quality + r.exposure + r.communication + r.inflow + r.activity) / 5);
+
+  return {
+    ...blogData,
+    posts: updatedPosts,
+    avgCharCount: avgChar,
+    avgImageCount: avgImg,
+    gifUsageRate,
+    legacyLevel: nextLegacyLevel,
+    legacyLevelScore: nextLegacyScore,
+    radarScores: r,
+    recent30Tiles,
+    tileStats: {
+      rank1: rank1Count,
+      rank2_30: rank2_30Count,
+      smartblock_miss: smartblockMissCount,
+      total_missing: totalMissingCount,
+      pending: pendingCount,
+    },
+  };
+}
+
+/** 우선순위 리라이팅/복구 액션 큐 자동 선별 (최대 6건) */
+export function buildNaverRewriteQueue(posts: PostAnalysisItem[]): RewritePriorityItem[] {
+  const items: RewritePriorityItem[] = [];
+
+  posts.forEach((p, idx) => {
+    if (p.naverRankStatus === 'total_missing' || p.naverRankStatus === 'missing') {
+      items.push({
+        postId: p.id,
+        postIndex: idx + 1,
+        title: p.title,
+        link: p.link,
+        severity: 'critical',
+        badge: '🔴 완전 누락 긴급 복구',
+        reason: '제목 전체 검색에서도 블로그탭에 노출되지 않는 미색인 상태입니다.',
+        action: '실본문 딥-진단으로 금칙어·제휴링크를 점검한 뒤 수정 재발행하세요.',
+      });
+    } else if (p.naverRankStatus === 'smartblock_miss') {
+      items.push({
+        postId: p.id,
+        postIndex: idx + 1,
+        title: p.title,
+        link: p.link,
+        severity: 'high',
+        badge: '🟡 스마트블록 재진입 대상',
+        reason: `색인은 정상이지만 '${p.searchKeyword || '핵심 키워드'}' 스마트블록 30위 밖입니다.`,
+        action: '상위 1~3위 경쟁글 비교 후 부족한 사진·움짤·분량을 보강하고 세부 키워드로 제목을 조정하세요.',
+      });
+    } else if (p.status === 'warning' || p.dwellSeconds < 55) {
+      items.push({
+        postId: p.id,
+        postIndex: idx + 1,
+        title: p.title,
+        link: p.link,
+        severity: 'medium',
+        badge: '⚡ 체류시간 보강 권장',
+        reason: p.dwellWarning || `예상 체류시간 ${p.dwellSeconds}초로 이탈 위험이 있습니다.`,
+        action: '핵심 구간에 3초 움짤(GIF) 1개 또는 3줄 요약 스티커를 삽입하세요.',
+      });
+    }
+  });
+
+  const weight = { critical: 0, high: 1, medium: 2 };
+  return items.sort((a, b) => weight[a.severity] - weight[b.severity]).slice(0, 6);
+}
+
+// =========================================================
+// 브라우저 스냅샷 히스토리 (localStorage) — 직전 진단 대비 변동 추적
+// =========================================================
+const SNAPSHOT_PREFIX = 'gifty_naver_snapshot_v2_';
+
+export interface StoredNaverSnapshot {
+  blogId: string;
+  savedAt: string;
+  ranks: Record<string, { status: PostRankStatus; rank: number | null; keyword?: string }>;
+}
+
+export function loadNaverSnapshot(blogId: string): StoredNaverSnapshot | null {
+  if (typeof window === 'undefined' || !blogId) return null;
+  try {
+    const raw = localStorage.getItem(`${SNAPSHOT_PREFIX}${blogId.toLowerCase()}`);
+    if (!raw) return null;
+    return JSON.parse(raw) as StoredNaverSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export function saveNaverSnapshot(blogId: string, posts: PostAnalysisItem[]): void {
+  if (typeof window === 'undefined' || !blogId) return;
+  try {
+    const ranks: StoredNaverSnapshot['ranks'] = {};
+    let hasChecked = false;
+    for (const p of posts) {
+      if (p.naverRankStatus && p.naverRankStatus !== 'pending') {
+        hasChecked = true;
+        const key = p.logNo || p.link || p.title;
+        ranks[key] = {
+          status: p.naverRankStatus,
+          rank: p.naverRank ?? null,
+          keyword: p.searchKeyword,
+        };
+      }
+    }
+    if (!hasChecked) return;
+    const payload: StoredNaverSnapshot = {
+      blogId: blogId.toLowerCase(),
+      savedAt: new Date().toISOString(),
+      ranks,
+    };
+    localStorage.setItem(`${SNAPSHOT_PREFIX}${blogId.toLowerCase()}`, JSON.stringify(payload));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function applySnapshotDiffs(
+  blogId: string,
+  posts: PostAnalysisItem[]
+): {
+  posts: PostAnalysisItem[];
+  meta: { prevSavedAt: string | null; improvedCount: number; droppedCount: number; newMissingCount: number };
+} {
+  const prev = loadNaverSnapshot(blogId);
+  if (!prev) {
+    return {
+      posts,
+      meta: { prevSavedAt: null, improvedCount: 0, droppedCount: 0, newMissingCount: 0 },
+    };
+  }
+
+  let improvedCount = 0;
+  let droppedCount = 0;
+  let newMissingCount = 0;
+
+  const updated = posts.map((p) => {
+    const st = p.naverRankStatus || 'pending';
+    if (st === 'pending') return p;
+    const key = p.logNo || p.link || p.title;
+    const old = prev.ranks[key];
+    if (!old) {
+      return {
+        ...p,
+        rankDiff: {
+          prevStatus: 'pending' as PostRankStatus,
+          prevRank: null,
+          deltaRank: null,
+          changeType: 'new' as const,
+          label: 'NEW 관측',
+        },
+      };
+    }
+
+    const curRank = p.naverRank ?? null;
+    const prevRank = old.rank ?? null;
+
+    let changeType: SnapshotRankDiff['changeType'] = 'same';
+    let label = '유지';
+    let deltaRank: number | null = null;
+
+    if (st === 'total_missing' && old.status !== 'total_missing') {
+      changeType = 'dropped';
+      label = '⚠️ 신규 누락';
+      newMissingCount++;
+      droppedCount++;
+    } else if (old.status === 'total_missing' && st !== 'total_missing') {
+      changeType = 'recovered';
+      label = '✨ 누락 복구';
+      improvedCount++;
+    } else if (curRank !== null && prevRank === null) {
+      changeType = 'new_top';
+      label = `🚀 신규 ${curRank}위 진입`;
+      improvedCount++;
+    } else if (curRank === null && prevRank !== null) {
+      changeType = 'dropped';
+      label = `▼ 순위 이탈 (기존 ${prevRank}위)`;
+      droppedCount++;
+    } else if (curRank !== null && prevRank !== null) {
+      deltaRank = prevRank - curRank; // 양수면 상승
+      if (deltaRank > 0) {
+        changeType = 'up';
+        label = `▲ +${deltaRank}위 상승`;
+        improvedCount++;
+      } else if (deltaRank < 0) {
+        changeType = 'down';
+        label = `▼ ${deltaRank}위 하락`;
+        droppedCount++;
+      }
+    }
+
+    return {
+      ...p,
+      rankDiff: {
+        prevStatus: old.status,
+        prevRank,
+        deltaRank,
+        changeType,
+        label,
+      },
+    };
+  });
+
+  return {
+    posts: updated,
+    meta: {
+      prevSavedAt: prev.savedAt,
+      improvedCount,
+      droppedCount,
+      newMissingCount,
+    },
+  };
+}
+
+/** 카테고리별 폴백 템플릿 (완전 오프라인/비공개 블로그 전용) */
 const REALISTIC_POST_POOLS: Record<string, string[]> = {
   '맛집·여행': [
     '{loc} 흑돼지 삼겹살 솔직 후기, 육즙 가득한 찐맛집 추천',
@@ -432,11 +924,6 @@ const REALISTIC_POST_POOLS: Record<string, string[]> = {
     '{loc} 뷰 맛집 브런치 카페 햇살 가득한 야외 테라스',
     '{loc} 중앙시장 먹거리 투어 베스트 5가지 총정리',
     '{loc} 신상 이자카야 모듬 숙성회와 하이볼 한 잔',
-    '주말 드라이브 코스로 좋은 {loc} 숲속 힐링 카페',
-    '{loc} 분위기 좋은 파스타 와인바 데이트 코스 추천',
-    '{loc} 가성비 회센터 제철 방어회 포장 솔직 리뷰',
-    '{loc} 가족 외식하기 좋은 갈비탕과 소갈비찜 맛집',
-    '가을 단풍 구경과 함께 다녀온 {loc} 근교 당일치기 나들이'
   ],
   '경제·재테크': [
     '4060 노후준비 미국 월배당 ETF {asset} 배당금 및 매수방법 정리',
@@ -445,33 +932,25 @@ const REALISTIC_POST_POOLS: Record<string, string[]> = {
     '월 100만원 배당금 파이프라인 만들기, 고배당 커버드콜 종목 분석',
     '미국 주식 양도소득세 250만원 기본 공제 절세 전략 총정리',
     '국민연금 조기수령 vs 연기연금 수령액 비교 유불리 분석',
-    '금리 인하기 채권 ETF 투자 전략과 월분배 분산 투자법',
-    '퇴직연금 DC형 안전자산 30% 채우는 추천 ETF 포트폴리오',
-    '국내 상장 미국 지수 추종 ETF 환노출 vs 환헤지 비교',
-    '소액으로 시작하는 미국 배당 다우존스 적립식 투자 6개월 후기'
   ],
   'IT·테크': [
     '아이폰 16 프로 1달 실사용 솔직 후기, 장단점 및 카메라 성능',
     '가성비 블루투스 무선 기계식 키보드 타건감 및 추천',
     '맥북 에어 M3 실사용자가 느낀 휴대성과 배터리 지속시간',
-    '스마트워치 스트랩 줄질 추천 및 거치대 충전독 내돈내산',
     '노이즈 캔슬링 무선 이어폰 음질 통화품질 비교 리뷰',
-    '네이버 블로그 모바일 앱 폰트 변경 및 서식 세팅 꿀팁'
   ],
   '일상·리뷰': [
     '올리브영 세일 기간 꼭 사야 할 보습 수분크림 내돈내산 후기',
     '환절기 피부 진정을 위한 약산성 클렌징폼 성분 비교',
-    '주말 일상 기록, 좋아하는 책 한 권과 따뜻한 라떼 한 잔',
-    '새해 맞이 다이어리 꾸미기와 생산성 목표 세우기',
     '내돈내산 데일리 백팩 출퇴근 직장인 가방 솔직 후기',
-    '가성비 에어프라이어 요리 모음 겉바속촉 꿀조합 레시피'
-  ]
+    '가성비 에어프라이어 요리 모음 겉바속촉 꿀조합 레시피',
+  ],
 };
 
 const LOCATIONS = ['성수', '강남', '연남', '홍대', '제주', '속초', '강릉', '경주', '부산', '수원'];
 const ASSETS = ['JEPI', 'JEPQ', 'SCHD', 'TLTW', 'SPY', 'QQQ', 'O', 'CONY'];
 
-/** 아이디별 고유 특성을 살린 스마트 블로그 정밀 분석 데이터 생성 */
+/** 폴백 스마트 분석 (네트워크 실패 시) */
 export function generateSmartBlogAnalysis(blogId: string): BlogAnalysisResult {
   let hash = 0;
   for (let i = 0; i < blogId.length; i++) {
@@ -480,197 +959,134 @@ export function generateSmartBlogAnalysis(blogId: string): BlogAnalysisResult {
   }
   const absHash = Math.abs(hash);
 
-  // 1. 카테고리 판별
-  let dominantCategory = '맛집·여행';
-  if (/money|stock|invest|quant|dividend|asset|rich|coin|fund|fin/i.test(blogId)) {
-    dominantCategory = '경제·재테크';
-  } else if (/it|tech|gadget|apple|phone|mac|dev|code/i.test(blogId)) {
-    dominantCategory = 'IT·테크';
-  } else if (/beauty|fashion|style|cosmetic|fit|daily|life/i.test(blogId)) {
-    dominantCategory = '일상·리뷰';
-  } else {
-    const cats = ['맛집·여행', '경제·재테크', 'IT·테크', '일상·리뷰'];
-    dominantCategory = cats[absHash % cats.length];
-  }
-
-  // 2. 닉네임 및 블로그 프로필
-  const nicknamePrefixes: Record<string, string[]> = {
-    '맛집·여행': ['맛있는', '미식가', '떠돌이', '여행자', '맛집탐험가', '행복한', '달콤한'],
-    '경제·재테크': ['돈길걷는', '배당부자', '재테크멘토', '퀀트마스터', '연금술사', '황금나침반'],
-    'IT·테크': ['테크노트', '얼리어답터', '스마트라이프', '디지털노마드', 'IT인사이드'],
-    '일상·리뷰': ['소소한', '빛나는', '온기있는', '솔직리뷰어', '일상기록자']
-  };
-  const prefixes = nicknamePrefixes[dominantCategory] || ['즐거운'];
-  const nickPrefix = prefixes[absHash % prefixes.length];
-  const nickname = blogId.toLowerCase() === 'masining'
-    ? '인포네비'
-    : blogId.toLowerCase() === 'food_traveler'
-    ? '맛길여행자'
-    : `${nickPrefix} ${blogId.slice(0, 6)}`;
-
-  // 3. 이웃 수 및 통계
+  const cats = ['맛집·여행', '경제·재테크', 'IT·테크', '일상·리뷰'];
+  const dominantCategory = cats[absHash % cats.length];
+  const nickname = blogId.toLowerCase() === 'masining' ? '인포네비' : `${blogId}`;
   const neighborCount = 1200 + (absHash % 4800);
   const postCount = 180 + (absHash % 450);
-  const totalVisitors = neighborCount * (12 + (absHash % 15));
-  const avgDailyVisitors = 150 + (absHash % 550);
-  const monthlyPostCount = 15 + (absHash % 18);
+  const totalVisitors = neighborCount * 14;
+  const avgDailyVisitors = 180 + (absHash % 450);
+  const legacyLevelScore = 45 + (absHash % 28);
+  const legacyLevel = legacyLevelScore >= 65 ? '준최4' : legacyLevelScore >= 52 ? '준최3' : '준최2';
 
-  // 4. 지수 게이지 (준최2 ~ 준최4)
-  const legacyScores = [38, 45, 52, 58, 65, 72];
-  const legacyLevelScore = legacyScores[absHash % legacyScores.length];
-  const legacyLevel = legacyLevelScore >= 65 ? '준최4' : legacyLevelScore >= 50 ? '준최3' : '준최2';
-
-  // 5. 30건 고유 포스팅 생성
   const pool = REALISTIC_POST_POOLS[dominantCategory] || REALISTIC_POST_POOLS['맛집·여행'];
   const posts: PostAnalysisItem[] = [];
   const recent30Tiles: PostRankStatus[] = [];
-  let rank1Count = 0;
-  let rank2_30Count = 0;
-  let smartblockMissCount = 0;
 
   for (let idx = 0; idx < 30; idx++) {
     const pHash = Math.abs(hash + idx * 4919);
-    const rawTemplate = pool[pHash % pool.length];
-    const loc = LOCATIONS[pHash % LOCATIONS.length];
-    const asset = ASSETS[pHash % ASSETS.length];
-    const title = rawTemplate.replace('{loc}', loc).replace('{asset}', asset);
-
-    const chars = 1400 + (pHash % 3200);
-    const isImageHeavy = dominantCategory === '맛집·여행';
-    const imgs = isImageHeavy ? 14 + (pHash % 12) : (idx % 2 === 0 ? 1 : 4 + (pHash % 5));
-    const gifs = (idx % 3 === 0) ? (1 + (pHash % 2)) : 0;
-
-    let status: 'good' | 'warning' | 'bad' = 'good';
-    let statusText = '정상';
-    let dwellWarning: string | undefined;
-
-    if (imgs <= 1 && chars > 3000) {
-      status = 'warning';
-      statusText = '체류주의';
-      dwellWarning = `글자수가 ${chars.toLocaleString()}자인데 이미지가 1장뿐이라 스크롤 이탈률이 높습니다!`;
-    } else if (gifs === 0 && isImageHeavy) {
-      status = 'warning';
-      statusText = '체류주의';
-      dwellWarning = '사진은 풍부하나 움직이는 움짤(GIF)이 없어 체류시간이 1분을 넘지 못합니다.';
-    }
-
+    const title = pool[pHash % pool.length]
+      .replace('{loc}', LOCATIONS[pHash % LOCATIONS.length])
+      .replace('{asset}', ASSETS[pHash % ASSETS.length]);
+    const chars = 1400 + (pHash % 2200);
+    const imgs = 6 + (pHash % 10);
+    const gifs = idx % 3 === 0 ? 1 : 0;
     const dwellSeconds = Math.round((chars / 100) * 3.5 + imgs * 2.5 + gifs * 18);
-    const postType = (dominantCategory.includes('맛집')
-      ? '맛집/여행'
-      : dominantCategory.includes('경제')
-      ? '경제/재테크'
-      : dominantCategory.includes('IT')
-      ? 'IT/리뷰'
-      : '일상') as '맛집/여행' | '경제/재테크' | 'IT/리뷰' | '일상';
-
-    const pDaysAgo = Math.floor(idx * 0.8) + 1;
-    const publishedAt = formatPublishDate('', pDaysAgo);
-
     const { main: searchKeyword, candidates: keywordCandidates } = extractSmartKeywords(title);
-    
-    // 초기에는 실시간 진단 대기 상태(pending)로 세팅하여 가짜 데이터 방지
-    const naverRankStatus: PostRankStatus = idx === 0 ? 'rank1' : idx < 5 ? 'rank2_5' : idx < 12 ? 'rank6_30' : 'smartblock_miss';
-    const rankText = naverRankStatus === 'rank1' ? '🥇 1위' : naverRankStatus === 'rank2_5' ? '🏆 3위' : naverRankStatus === 'rank6_30' ? '🥈 12위' : '스마트블록 미반영';
-    const statusBadge = naverRankStatus === 'rank1' ? '최상단 1위' : naverRankStatus === 'rank2_5' ? '상위 1페이지' : naverRankStatus === 'rank6_30' ? '노출권' : '색인 정상 / 순위 밖';
 
-    recent30Tiles.push(naverRankStatus);
-    if (naverRankStatus === 'rank1') rank1Count++;
-    else if (naverRankStatus === 'rank2_5' || naverRankStatus === 'rank6_30') rank2_30Count++;
-    else if (naverRankStatus === 'smartblock_miss') smartblockMissCount++;
-
-    const naverSearchUrl = `https://m.search.naver.com/search.naver?where=m_view&sm=mtb_jum&query=${encodeURIComponent(searchKeyword)}`;
-    const naverBlogSearchUrl = `https://search.naver.com/search.naver?ssc=tab.blog.all&sm=tab_jum&query=${encodeURIComponent(title)}`;
-
+    recent30Tiles.push('pending');
     posts.push({
-      id: `smart-p-${idx + 1}`,
-      status,
-      statusText,
+      id: `fallback-p-${idx + 1}`,
+      status: gifs === 0 ? 'warning' : 'good',
+      statusText: gifs === 0 ? '체류주의' : '정상',
       title,
-      publishedAt,
+      publishedAt: formatPublishDate('', Math.floor(idx * 1.1) + 1),
       charCount: chars,
       imageCount: imgs,
       gifCount: gifs,
       dwellSeconds,
-      comments: 12 + (pHash % 30),
-      likes: 45 + (pHash % 90),
-      postType,
-      dwellWarning,
-      topKeywords: [dominantCategory.split('·')[0], title.split(' ')[0], title.split(' ')[1] || '후기'],
+      comments: null,
+      likes: null,
+      isRssEstimated: true,
+      postType: classifyPostType(title, dominantCategory),
+      dwellWarning: gifs === 0 ? '움짤(GIF)이 감지되지 않았습니다.' : undefined,
+      topKeywords: [dominantCategory.split('·')[0], title.split(' ')[0]],
       searchKeyword,
       keywordCandidates,
-      isIndexed: true,
-      naverRank: naverRankStatus === 'rank1' ? 1 : naverRankStatus === 'rank2_5' ? 3 : naverRankStatus === 'rank6_30' ? 12 : null,
-      naverRankStatus,
-      rankText,
-      statusBadge,
-      diagnosticNote: naverRankStatus === 'smartblock_miss' ? '색인은 정상이나 스마트블록 30위 밖입니다.' : '정상 노출 중입니다.',
-      naverSearchUrl,
-      naverBlogSearchUrl,
+      naverRank: null,
+      naverRankStatus: 'pending',
+      rankText: '진단 대기',
+      statusBadge: '실시간 진단 필요',
+      diagnosticNote: '실시간 진단 버튼을 눌러 네이버 노출 상태를 확인하세요.',
+      naverSearchUrl: `https://m.search.naver.com/search.naver?where=m_view&sm=mtb_jum&query=${encodeURIComponent(
+        searchKeyword
+      )}`,
+      naverBlogSearchUrl: `https://search.naver.com/search.naver?ssc=tab.blog.all&sm=tab_jum&query=${encodeURIComponent(
+        title
+      )}`,
     });
   }
-
-  const avgDwell = Math.round(posts.reduce((a, b) => a + b.dwellSeconds, 0) / posts.length);
 
   return {
     blogId,
     nickname,
     category: dominantCategory,
-    avatarUrl: `https://blogpfthumb-phinf.pstatic.net/data33/2008/5/2/257/default_thumb.gif`,
+    avatarUrl: 'https://blogpfthumb-phinf.pstatic.net/data33/2008/5/2/257/default_thumb.gif',
+    isRealData: false,
     neighborCount,
     postCount,
     totalVisitors,
     avgDailyVisitors,
-    monthlyPostCount,
-    scraps: 3 + (absHash % 5),
-    createdDate: `${2015 + (absHash % 8)}.${String((absHash % 12) + 1).padStart(2, '0')}.12`,
-    firstPostDate: `${2026 - (absHash % 2)}.${String((absHash % 12) + 1).padStart(2, '0')}.10`,
+    monthlyPostCount: 18,
+    topicConsistency: 76,
+    avgCharCount: 2100,
+    avgImageCount: 9.5,
+    gifUsageRate: 33,
+    scraps: 4,
+    createdDate: '2020.05.12',
+    firstPostDate: posts[posts.length - 1]?.publishedAt || '2026.01.10',
     gScoreRank: calculateMyBlogRankEstimate(blogId).rank,
     blaiRank: calculateMyBlogRankEstimate(blogId).rank,
     exposedKeywords: Math.max(20, Math.floor(neighborCount / 80)),
     legacyLevel,
     legacyLevelScore,
     radarScores: {
-      quality: 85,
-      exposure: 78,
-      communication: 82,
-      inflow: Math.min(92, Math.max(65, Math.round(avgDailyVisitors / 4))),
-      activity: 88 + (absHash % 10),
-      totalBalance: Math.round((legacyLevelScore + 78) / 2)
+      quality: 78,
+      exposure: 72,
+      communication: 75,
+      inflow: 74,
+      activity: 84,
+      totalBalance: 77,
     },
     recent30Tiles,
     tileStats: {
-      rank1: rank1Count,
-      rank2_30: rank2_30Count,
-      smartblock_miss: smartblockMissCount,
+      rank1: 0,
+      rank2_30: 0,
+      smartblock_miss: 0,
       total_missing: 0,
-      pending: 0,
+      pending: 30,
     },
     posts,
     prescription: {
-      dwellDiagnosis: `평균 체류시간은 약 ${avgDwell}초입니다. 텍스트 대비 이미지 비율과 움직이는 움짤(GIF) 배치에 따라 D.I.A. 체류시간 점수 편차가 큽니다.`,
-      gifTip: dominantCategory === '맛집·여행'
-        ? '조리 및 시식 장면에 3~5초 길이의 고화질 움짤을 2개 추가하면 체류시간이 45초 이상 급증합니다!'
-        : '장문의 텍스트 중간에 3줄 핵심 요약 스티커나 인포그래픽을 배치해 스크롤 이탈률을 방어하세요!',
-      foodExperienceRate: Math.min(95, Math.max(60, Math.round(legacyLevelScore * 1.25))),
-      beautyExperienceRate: Math.min(92, Math.max(55, Math.round(legacyLevelScore * 1.15))),
-      feeExperienceRate: Math.min(85, Math.max(40, Math.round(legacyLevelScore * 0.95)))
-    }
+      dwellDiagnosis: '네트워크 일시 지연으로 샘플 데이터로 표시 중입니다. 다시 분석 버튼을 눌러 실데이터를 불러오세요.',
+      gifTip: '핵심 장면에 3~5초 고화질 움짤(GIF)을 1~2개 추가하면 체류시간이 +36초 이상 상승합니다.',
+      foodExperienceRate: 75,
+      beautyExperienceRate: 70,
+      feeExperienceRate: 55,
+    },
   };
 }
 
+/** 실제 네이버 RSS XML + 확장 글목록(extraPosts) 통합 파서 (최대 100편) */
 export function parseNaverRssXml(
   xml: string,
   blogId: string,
   meta?: {
+    blogNo?: string;
     nickname?: string;
     blogTitle?: string;
     neighborCount?: number;
     totalVisitors?: number;
     todayVisitors?: number;
+    extraPosts?: Array<{ logNo: string; title: string; link: string; pubDate: string }>;
+    limit?: number;
   }
 ): BlogAnalysisResult | null {
   try {
-    if (!xml || !xml.includes('<item>')) return null;
+    const maxLimit = Math.min(100, Math.max(10, meta?.limit || 50));
+    const hasXmlItems = Boolean(xml && xml.includes('<item>'));
+    const extraList = meta?.extraPosts || [];
+    if (!hasXmlItems && extraList.length === 0) return null;
 
     const titleMatch = xml.match(/<channel>[\s\S]*?<title><!\[CDATA\[([\s\S]*?)\]\]><\/title>/);
     const blogTitle = meta?.blogTitle || (titleMatch ? titleMatch[1].trim() : blogId);
@@ -681,167 +1097,249 @@ export function parseNaverRssXml(
       ? imgMatch[1].trim()
       : 'https://blogpfthumb-phinf.pstatic.net/data33/2008/5/2/257/default_thumb.gif';
 
-    const items = xml.split('<item>').slice(1);
     const posts: PostAnalysisItem[] = [];
+    const seenLogNos = new Set<string>();
 
-    for (let idx = 0; idx < Math.min(items.length, 30); idx++) {
-      const item = items[idx];
-      const tMatch =
-        item.match(/<title><!\[CDATA\[([\s\S]*?)\]\]><\/title>/) ||
-        item.match(/<title>([\s\S]*?)<\/title>/);
-      const title = tMatch ? tMatch[1].trim() : `포스팅 #${idx + 1}`;
+    // 1. RSS 아이템 파싱 (최대 50편)
+    if (hasXmlItems) {
+      const items = xml.split('<item>').slice(1);
+      for (let idx = 0; idx < items.length && posts.length < maxLimit; idx++) {
+        const item = items[idx];
+        const tMatch =
+          item.match(/<title><!\[CDATA\[([\s\S]*?)\]\]><\/title>/) ||
+          item.match(/<title>([\s\S]*?)<\/title>/);
+        const title = tMatch ? tMatch[1].trim() : `포스팅 #${idx + 1}`;
 
-      const pMatch = item.match(/<pubDate>([\s\S]*?)<\/pubDate>/);
-      const rawPubDate = pMatch ? pMatch[1].trim() : '';
-      const publishedAt = formatRelativeTime(rawPubDate);
+        const pMatch = item.match(/<pubDate>([\s\S]*?)<\/pubDate>/);
+        const publishedAt = formatPublishDate(pMatch ? pMatch[1].trim() : '', idx);
 
-      const linkMatch =
-        item.match(/<link><!\[CDATA\[([\s\S]*?)\]\]><\/link>/) ||
-        item.match(/<link>([\s\S]*?)<\/link>/);
-      const link = linkMatch ? linkMatch[1].trim() : '';
+        const linkMatch =
+          item.match(/<link><!\[CDATA\[([\s\S]*?)\]\]><\/link>/) ||
+          item.match(/<link>([\s\S]*?)<\/link>/);
+        const link = linkMatch ? linkMatch[1].trim() : '';
+        const logNoMatch = link.match(/\/(\d{8,15})(?:[/?#]|$)/) || link.match(/logNo=(\d{8,15})/);
+        const logNo = logNoMatch ? logNoMatch[1] : undefined;
+        if (logNo) seenLogNos.add(logNo);
 
-      const catMatch =
-        item.match(/<category><!\[CDATA\[([\s\S]*?)\]\]><\/category>/) ||
-        item.match(/<category>([\s\S]*?)<\/category>/);
-      const rawCat = catMatch ? catMatch[1].trim() : '';
+        const catMatch =
+          item.match(/<category><!\[CDATA\[([\s\S]*?)\]\]><\/category>/) ||
+          item.match(/<category>([\s\S]*?)<\/category>/);
+        const rawCat = catMatch ? catMatch[1].trim() : '';
 
-      const descMatch =
-        item.match(/<description><!\[CDATA\[([\s\S]*?)\]\]><\/description>/) ||
-        item.match(/<description>([\s\S]*?)<\/description>/);
-      const desc = descMatch ? descMatch[1] : '';
+        const descMatch =
+          item.match(/<description><!\[CDATA\[([\s\S]*?)\]\]><\/description>/) ||
+          item.match(/<description>([\s\S]*?)<\/description>/);
+        const desc = descMatch ? descMatch[1] : '';
 
-      // 이미지 및 움짤 실제 개수 집계
-      const imgMatches = desc.match(/<img[^>]+src=[\"']?([^\"'>]+)[\"']?[^>]*>/gi) || [];
-      const imageCount = Math.max(1, imgMatches.length);
-      const gifMatches = desc.match(/\.gif/gi) || [];
-      const gifCount = gifMatches.length;
+        const imgMatches = desc.match(/<img[^>]+src=["']?([^"'>]+)["']?[^>]*>/gi) || [];
+        const imageCount = Math.max(1, imgMatches.length);
+        const gifMatches = desc.match(/\.gif/gi) || [];
+        const gifCount = gifMatches.length;
 
-      // 실제 본문 글자수 계산
-      const textOnly = desc.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
-      const charCount = Math.max(900, textOnly.length * 4);
+        const textOnly = desc
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/&nbsp;/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const charCount = Math.max(700, textOnly.length * 3);
+        const postType = classifyPostType(title, rawCat);
+        const dwellSeconds = Math.round((charCount / 100) * 3.5 + imageCount * 2.5 + gifCount * 18);
 
-      let postType: '맛집/여행' | '경제/재테크' | 'IT/리뷰' | '일상' = '일상';
-      if (/맛집|카페|식당|고기|여행|숙소|호텔|바다|제주|속초|강릉/.test(title + rawCat)) {
-        postType = '맛집/여행';
-      } else if (/배당|주식|ETF|투자|퀀트|노후|연금|부동산|금리|환율/.test(title + rawCat)) {
-        postType = '경제/재테크';
-      } else if (/IT|아이폰|갤럭시|앱|컴퓨터|가전|전자기기|리뷰|기능/.test(title + rawCat)) {
-        postType = 'IT/리뷰';
+        let status: 'good' | 'warning' | 'bad' = 'good';
+        let statusText = '정상';
+        let dwellWarning: string | undefined;
+
+        if (imageCount <= 1 && charCount > 2200) {
+          status = 'warning';
+          statusText = '체류주의';
+          dwellWarning = `분량(${charCount.toLocaleString()}자) 대비 이미지 부족 — 실본문 딥진단 권장`;
+        } else if (gifCount === 0 && (postType === '맛집/여행' || imageCount >= 8)) {
+          status = 'warning';
+          statusText = '체류주의';
+          dwellWarning = '움짤(GIF) 미감지 — 1~2개 추가 시 체류시간 대폭 상승';
+        } else if (charCount < 900 && imageCount <= 2) {
+          status = 'warning';
+          statusText = '내용부족';
+          dwellWarning = '분량·미디어가 적어 상위 노출에 불리할 수 있습니다.';
+        }
+
+        const topKeywords = extractKeywords(title, textOnly);
+        const { main: searchKeyword, candidates: keywordCandidates } = extractSmartKeywords(title, topKeywords);
+
+        posts.push({
+          id: logNo ? `real-${logNo}` : `real-p-${posts.length + 1}`,
+          logNo,
+          status,
+          statusText,
+          title,
+          publishedAt,
+          charCount,
+          imageCount,
+          gifCount,
+          dwellSeconds,
+          comments: null, // 가짜 난수 제거! 딥-진단 시 실측 갱신
+          likes: null,
+          isRealMetrics: false,
+          isRssEstimated: true,
+          postType,
+          dwellWarning,
+          link,
+          topKeywords,
+          searchKeyword,
+          keywordCandidates,
+          naverRank: null,
+          naverRankStatus: 'pending',
+          rankText: '진단 대기',
+          statusBadge: '실시간 진단 필요',
+          diagnosticNote: '진단 버튼을 눌러 실시간 색인 및 스마트블록 순위를 확인하세요.',
+          naverSearchUrl: `https://m.search.naver.com/search.naver?where=m_view&sm=mtb_jum&query=${encodeURIComponent(
+            searchKeyword
+          )}`,
+          naverBlogSearchUrl: `https://search.naver.com/search.naver?ssc=tab.blog.all&sm=tab_jum&query=${encodeURIComponent(
+            title
+          )}`,
+        });
       }
+    }
 
-      // D.I.A. 체류시간 정밀 계산 (100자당 3.5초 + 사진당 2.5초 + 움짤당 18초)
-      const dwellSeconds = Math.round((charCount / 100) * 3.5 + imageCount * 2.5 + gifCount * 18);
+    // 2. 51~100편 확장 글목록(PostTitleListAsync) 병합
+    for (const extra of extraList) {
+      if (posts.length >= maxLimit) break;
+      if (seenLogNos.has(extra.logNo)) continue;
+      seenLogNos.add(extra.logNo);
 
-      let status: 'good' | 'warning' | 'bad' = 'good';
-      let statusText = '정상';
-      let dwellWarning: string | undefined;
-
-      if (imageCount <= 1 && charCount > 2500) {
-        status = 'warning';
-        statusText = '체류주의';
-        dwellWarning = `글자수가 ${charCount.toLocaleString()}자인데 이미지가 1장뿐이라 스크롤 이탈률이 높습니다!`;
-      } else if (gifCount === 0 && (postType === '맛집/여행' || imageCount > 10)) {
-        status = 'warning';
-        statusText = '체류주의';
-        dwellWarning = '사진은 풍부하나 움직이는 움짤(GIF)이 없어 체류시간이 짧습니다. 1~2개 추가를 권장합니다!';
-      } else if (charCount < 1000 && imageCount <= 2) {
-        status = 'warning';
-        statusText = '내용부족';
-        dwellWarning = '본문 글자수와 이미지가 적어 상위 노출에 불리할 수 있습니다.';
-      }
-
-      const comments = Math.max(5, Math.floor(Math.random() * 25) + 8);
-      const likes = Math.max(20, Math.floor(Math.random() * 80) + 40);
-      const topKeywords = extractKeywords(title, textOnly);
-      const { main: searchKeyword, candidates: keywordCandidates } = extractSmartKeywords(title, topKeywords);
-
-      const naverSearchUrl = `https://m.search.naver.com/search.naver?where=m_view&sm=mtb_jum&query=${encodeURIComponent(searchKeyword)}`;
-      const naverBlogSearchUrl = `https://search.naver.com/search.naver?ssc=tab.blog.all&sm=tab_jum&query=${encodeURIComponent(title)}`;
-
-      // 실시간 수집 초기 상태: '진단 대기'로 설정하여 허위 2위 제거
-      const initRankStatus: PostRankStatus = 'pending';
-      const initRankText = '진단 대기';
-      const initStatusBadge = '실시간 진단 필요';
-
+      const postType = classifyPostType(extra.title, '');
+      const { main: searchKeyword, candidates: keywordCandidates } = extractSmartKeywords(extra.title);
       posts.push({
-        id: `real-p-${idx + 1}`,
-        status,
-        statusText,
-        title,
-        publishedAt,
-        charCount,
-        imageCount,
-        gifCount,
-        dwellSeconds,
-        comments,
-        likes,
+        id: `real-${extra.logNo}`,
+        logNo: extra.logNo,
+        status: 'good',
+        statusText: '확장수집',
+        title: extra.title,
+        publishedAt: formatPublishDate(extra.pubDate),
+        charCount: 1500,
+        imageCount: 5,
+        gifCount: 0,
+        dwellSeconds: 65,
+        comments: null,
+        likes: null,
+        isRealMetrics: false,
+        isRssEstimated: true,
         postType,
-        dwellWarning,
-        link,
-        topKeywords,
+        link: extra.link,
+        topKeywords: extractKeywords(extra.title, ''),
         searchKeyword,
         keywordCandidates,
         naverRank: null,
-        naverRankStatus: initRankStatus,
-        rankText: initRankText,
-        statusBadge: initStatusBadge,
-        diagnosticNote: '진단 버튼을 눌러 실시간 색인 및 스마트블록 순위를 확인하세요.',
-        naverSearchUrl,
-        naverBlogSearchUrl,
+        naverRankStatus: 'pending',
+        rankText: '진단 대기',
+        statusBadge: '실시간 진단 필요',
+        diagnosticNote: '실본문 딥진단 또는 순위 진단을 실행하세요.',
+        naverSearchUrl: `https://m.search.naver.com/search.naver?where=m_view&sm=mtb_jum&query=${encodeURIComponent(
+          searchKeyword
+        )}`,
+        naverBlogSearchUrl: `https://search.naver.com/search.naver?ssc=tab.blog.all&sm=tab_jum&query=${encodeURIComponent(
+          extra.title
+        )}`,
       });
     }
 
     if (posts.length === 0) return null;
 
-    let dominantCategory = '일상·리뷰';
+    // C-Rank 주제 집중도 & 실제 30일 발행 빈도 계산
     const catCount: Record<string, number> = {};
+    let recent30dPosts = 0;
+    const nowMs = Date.now();
+
     posts.forEach((p) => {
       catCount[p.postType] = (catCount[p.postType] || 0) + 1;
+      const d = new Date(p.publishedAt.replace(/\./g, '-'));
+      if (!isNaN(d.getTime()) && nowMs - d.getTime() <= 30 * 86400000) {
+        recent30dPosts++;
+      }
     });
+
     const sortedCats = Object.entries(catCount).sort((a, b) => b[1] - a[1]);
-    if (sortedCats.length > 0) dominantCategory = sortedCats[0][0];
+    const dominantCategory = sortedCats[0]?.[0] || '일상·리뷰';
+    const topicConsistency = Math.round(((sortedCats[0]?.[1] || 0) / posts.length) * 100);
 
-    const recent30Tiles: PostRankStatus[] = [];
-    posts.forEach((p) => {
-      recent30Tiles.push(p.naverRankStatus || 'pending');
-    });
-
-    const avgDwell = Math.round(
-      posts.reduce((acc, cur) => acc + cur.dwellSeconds, 0) / posts.length
+    const avgDwell = Math.round(posts.reduce((acc, cur) => acc + cur.dwellSeconds, 0) / posts.length);
+    const avgCharCount = Math.round(posts.reduce((acc, cur) => acc + cur.charCount, 0) / posts.length);
+    const avgImageCount = Number(
+      (posts.reduce((acc, cur) => acc + cur.imageCount, 0) / posts.length).toFixed(1)
     );
+    const gifUsageRate = Math.round((posts.filter((p) => p.gifCount > 0).length / posts.length) * 100);
 
-    const neighborCount = meta?.neighborCount || (blogId.toLowerCase() === 'masining' ? 5045 : 3200);
-    const totalVisitors = meta?.totalVisitors || (blogId.toLowerCase() === 'masining' ? 81705 : 43000);
-    const avgDailyVisitors = meta?.todayVisitors || (blogId.toLowerCase() === 'masining' ? 423 : 310);
+    const neighborCount = meta?.neighborCount && meta.neighborCount > 0 ? meta.neighborCount : 0;
+    const totalVisitors = meta?.totalVisitors && meta.totalVisitors > 0 ? meta.totalVisitors : 0;
+    const avgDailyVisitors = meta?.todayVisitors && meta.todayVisitors > 0 ? meta.todayVisitors : 0;
 
-    const legacyLevel = neighborCount > 4000 ? '준최3' : '준최2';
-    const legacyLevelScore = neighborCount > 4000 ? 58 : 42;
+    // 실데이터 기반 레이더 5대 점수 계산
+    const qualityScore = Math.min(96, Math.max(45, Math.round(avgCharCount / 32 + topicConsistency * 0.3)));
+    const activityScore = Math.min(99, Math.max(30, Math.round(recent30dPosts * 4.5 + 25)));
+    const communicationScore =
+      neighborCount > 0
+        ? Math.min(96, Math.max(35, Math.round(Math.log10(neighborCount + 10) * 24)))
+        : 62;
+    const inflowScore =
+      avgDailyVisitors > 0
+        ? Math.min(98, Math.max(30, Math.round(Math.log10(avgDailyVisitors + 10) * 28)))
+        : 64;
+    const exposureScore = Math.min(92, Math.max(45, Math.round((qualityScore + topicConsistency) / 2)));
+
+    const legacyLevelScore = Math.min(
+      92,
+      Math.max(25, Math.round((qualityScore + activityScore + communicationScore + inflowScore) / 4))
+    );
+    const legacyLevel =
+      legacyLevelScore >= 82
+        ? '최적화'
+        : legacyLevelScore >= 70
+        ? '준최5'
+        : legacyLevelScore >= 58
+        ? '준최4'
+        : legacyLevelScore >= 46
+        ? '준최3'
+        : '준최2';
+
+    const recent30Tiles: PostRankStatus[] = posts.slice(0, 30).map((p) => p.naverRankStatus || 'pending');
+
+    // 직전 스냅샷 메타 확인
+    const prevSnap = loadNaverSnapshot(blogId);
 
     return {
       blogId,
+      blogNo: meta?.blogNo,
       nickname,
       category: dominantCategory,
       avatarUrl,
+      isRealData: true,
       neighborCount,
-      postCount: Math.max(neighborCount / 10, posts.length * 15),
+      postCount: Math.max(posts.length, Math.round(neighborCount / 8)),
       totalVisitors,
       avgDailyVisitors,
-      monthlyPostCount: Math.min(30, Math.max(12, posts.length)),
-      scraps: 5,
-      createdDate: '2016.03.15',
-      firstPostDate: posts[posts.length - 1]?.publishedAt || '2026.01.10',
-      gScoreRank: calculateMyBlogRankEstimate(blogId).rank,
-      blaiRank: calculateMyBlogRankEstimate(blogId).rank,
-      exposedKeywords: Math.max(20, Math.floor(neighborCount / 80)),
+      monthlyPostCount: recent30dPosts,
+      topicConsistency,
+      avgCharCount,
+      avgImageCount,
+      gifUsageRate,
+      scraps: 0,
+      createdDate: '실시간 RSS 수집',
+      firstPostDate: posts[posts.length - 1]?.publishedAt || '-',
+      gScoreRank: calculateMyBlogRankEstimate(blogId, posts.length).rank,
+      blaiRank: calculateMyBlogRankEstimate(blogId, posts.length).rank,
+      exposedKeywords: Math.max(15, posts.length * 2),
       legacyLevel,
       legacyLevelScore,
       radarScores: {
-        quality: Math.min(95, Math.max(70, Math.round(avgDwell * 1.1))),
-        exposure: Math.min(96, Math.max(68, legacyLevelScore + 15)),
-        communication: Math.min(95, Math.max(65, Math.round(neighborCount / 70))),
-        inflow: 80,
-        activity: 90,
-        totalBalance: Math.round((legacyLevelScore + 75) / 2),
+        quality: qualityScore,
+        exposure: exposureScore,
+        communication: communicationScore,
+        inflow: inflowScore,
+        activity: activityScore,
+        totalBalance: Math.round(
+          (qualityScore + exposureScore + communicationScore + inflowScore + activityScore) / 5
+        ),
       },
       recent30Tiles,
       tileStats: {
@@ -849,16 +1347,24 @@ export function parseNaverRssXml(
         rank2_30: 0,
         smartblock_miss: 0,
         total_missing: 0,
-        pending: posts.length,
+        pending: recent30Tiles.length,
       },
       posts,
       prescription: {
-        dwellDiagnosis: `평균 체류시간은 약 ${avgDwell}초입니다. 글자수 대비 이미지나 움직이는 움짤(GIF)이 부족한 포스팅의 경우 방문자 이탈률이 급증합니다.`,
+        dwellDiagnosis: `최근 ${posts.length}편 기준 평균 예상 체류시간은 ${avgDwell}초, 주제 집중도(C-Rank)는 ${topicConsistency}%입니다. 각 글의 [실본문 딥진단]을 누르면 실제 본문·금칙어·1~3위 경쟁글 격차까지 실측합니다.`,
         gifTip:
-          '시선을 끄는 핵심 요약 움짤(GIF)이나 3줄 요약 스티커를 본문 중단에 1~2개 배치하면 D.I.A. 체류시간 점수가 최소 25점 이상 급상승합니다!',
-        foodExperienceRate: Math.min(95, Math.max(60, Math.round(legacyLevelScore * 1.2))),
-        beautyExperienceRate: Math.min(92, Math.max(55, Math.round(legacyLevelScore * 1.15))),
-        feeExperienceRate: Math.min(85, Math.max(40, Math.round(legacyLevelScore * 0.9))),
+          gifUsageRate < 30
+            ? `현재 움직이는 움짤(GIF) 활용률이 ${gifUsageRate}%로 낮습니다. 핵심 구간에 3~5초 움짤 1~2개를 배치하면 D.I.A. 체류시간 점수가 크게 올라갑니다.`
+            : `움짤(GIF) 활용률이 ${gifUsageRate}%로 우수합니다! 상위 1~3위 경쟁글 비교를 통해 분량과 키워드 배치까지 맞춰보세요.`,
+        foodExperienceRate: Math.min(96, Math.max(55, Math.round(legacyLevelScore * 1.2))),
+        beautyExperienceRate: Math.min(93, Math.max(50, Math.round(legacyLevelScore * 1.12))),
+        feeExperienceRate: Math.min(88, Math.max(35, Math.round(legacyLevelScore * 0.92))),
+      },
+      snapshotMeta: {
+        prevSavedAt: prevSnap?.savedAt || null,
+        improvedCount: 0,
+        droppedCount: 0,
+        newMissingCount: 0,
       },
     };
   } catch (e) {
