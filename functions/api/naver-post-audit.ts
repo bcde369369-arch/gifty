@@ -7,7 +7,7 @@
  * - 실제 댓글/공감 수 실측 (HTML + cbox9 API 병렬)
  */
 
-interface Env {}
+type Env = Record<string, unknown>;
 
 const BANNED_CATEGORIES: Array<{
   category: '스팸/금융위험' | '의료/과장광고' | '비속어/선정성';
@@ -51,6 +51,7 @@ const AFFILIATE_OR_SHORTENER_PATTERNS = [
   'buly.kr',
   's.click.aliexpress.com',
   'app.ac',
+  'naver.me',
 ];
 
 const DISCLOSURE_PATTERNS = [
@@ -80,25 +81,42 @@ const STOP_WORDS = new Set([
 ]);
 
 function normalizeToMobileNaverUrl(rawUrl: string): {
+  valid: boolean;
   mobileUrl: string;
   blogId: string;
   logNo: string;
 } {
   try {
-    const parsed = new URL(rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`);
-    const parts = parsed.pathname.split('/').filter(Boolean);
-    if (parts.length >= 2 && /^\d+$/.test(parts[1])) {
-      return {
-        mobileUrl: `https://m.blog.naver.com/${parts[0]}/${parts[1]}`,
-        blogId: parts[0],
-        logNo: parts[1],
-      };
+    const candidate = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { valid: false, mobileUrl: '', blogId: '', logNo: '' };
     }
-    const blogId = parsed.searchParams.get('blogId') || '';
-    const logNo = parsed.searchParams.get('logNo') || '';
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'blog.naver.com' && host !== 'm.blog.naver.com') {
+      return { valid: false, mobileUrl: '', blogId: '', logNo: '' };
+    }
+
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    let blogId = '';
+    let logNo = '';
+
+    if (parts.length >= 2 && /^[a-zA-Z0-9_-]{2,40}$/.test(parts[0]) && /^\d{4,20}$/.test(parts[1])) {
+      blogId = parts[0];
+      logNo = parts[1];
+    } else {
+      const qBlogId = parsed.searchParams.get('blogId') || '';
+      const qLogNo = parsed.searchParams.get('logNo') || '';
+      if (/^[a-zA-Z0-9_-]{2,40}$/.test(qBlogId) && /^\d{4,20}$/.test(qLogNo)) {
+        blogId = qBlogId;
+        logNo = qLogNo;
+      }
+    }
+
     if (blogId && logNo) {
       return {
-        mobileUrl: `https://m.blog.naver.com/${blogId}/${logNo}`,
+        valid: true,
+        mobileUrl: `https://m.blog.naver.com/${encodeURIComponent(blogId)}/${encodeURIComponent(logNo)}`,
         blogId,
         logNo,
       };
@@ -106,7 +124,7 @@ function normalizeToMobileNaverUrl(rawUrl: string): {
   } catch {
     // ignore
   }
-  return { mobileUrl: rawUrl, blogId: '', logNo: '' };
+  return { valid: false, mobileUrl: '', blogId: '', logNo: '' };
 }
 
 function decodeHtmlEntities(input: string): string {
@@ -117,21 +135,58 @@ function decodeHtmlEntities(input: string): string {
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const n = parseInt(hex, 16);
+      return Number.isNaN(n) || n > 0x10ffff ? '' : String.fromCodePoint(n);
+    })
     .replace(/&#(\d+);/g, (_, code) => {
       const n = parseInt(code, 10);
-      return Number.isNaN(n) ? '' : String.fromCharCode(n);
+      return Number.isNaN(n) || n > 0x10ffff ? '' : String.fromCodePoint(n);
     });
 }
 
-function extractMainBody(html: string): string {
-  const seMatch =
-    html.match(/<div[^>]+class=["'][^"']*se-main-container[^"']*["'][^>]*>([\s\S]*?)<\/div>\s*<(?:div|section)[^>]+class=["'][^"']*(?:post_btn|wrap_postcomment|post_tag|section_t1|btn_like)/i) ||
-    html.match(/<div[^>]+class=["'][^"']*se-main-container[^"']*["'][^>]*>([\s\S]{150,})/i) ||
-    html.match(/<div[^>]+id=["']postViewArea["'][^>]*>([\s\S]{150,})/i);
+/** 중첩 div 깊이를 추적해 se-main-container / postViewArea 내부 HTML만 정확히 추출 */
+function extractDivInnerHtml(html: string, openTagRegex: RegExp): string | null {
+  const startMatch = openTagRegex.exec(html);
+  if (!startMatch || startMatch.index === undefined) return null;
 
-  if (seMatch && seMatch[1]) {
-    return seMatch[1];
+  const contentStart = startMatch.index + startMatch[0].length;
+  const tagRegex = /<\/?div\b[^>]*>/gi;
+  tagRegex.lastIndex = contentStart;
+
+  let depth = 1;
+  let m: RegExpExecArray | null;
+  while ((m = tagRegex.exec(html)) !== null) {
+    if (m[0].startsWith('</')) {
+      depth--;
+      if (depth === 0) {
+        return html.slice(contentStart, m.index);
+      }
+    } else if (!m[0].endsWith('/>')) {
+      depth++;
+    }
   }
+  return null;
+}
+
+function extractMainBody(html: string): string {
+  const fromSe = extractDivInnerHtml(html, /<div\b[^>]*class=["'][^"']*se-main-container[^"']*["'][^>]*>/i);
+  if (fromSe && fromSe.length >= 30) {
+    return fromSe;
+  }
+
+  const fromLegacy = extractDivInnerHtml(html, /<div\b[^>]*id=["']postViewArea["'][^>]*>/i);
+  if (fromLegacy && fromLegacy.length >= 30) {
+    return fromLegacy;
+  }
+
+  const boundaryMatch = html.match(
+    /<div[^>]+class=["'][^"']*se-main-container[^"']*["'][^>]*>([\s\S]*?)<(?:div|section)[^>]+class=["'][^"']*(?:post_btn|wrap_postcomment|post_tag|section_t1|btn_like|post_writer)/i
+  );
+  if (boundaryMatch && boundaryMatch[1]) {
+    return boundaryMatch[1];
+  }
+
   return html
     .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, ' ')
     .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, ' ');
@@ -148,9 +203,9 @@ function tokenizeKorean(text: string): string[] {
 async function fetchCommentCount(blogId: string, blogNo: string, logNo: string): Promise<number | null> {
   if (!logNo) return null;
   const objId = blogNo ? `${blogNo}_201_${logNo}` : `${blogId}_201_${logNo}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2200);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2200);
     const url = `https://apis.naver.com/commentBox/cbox9/web_naver_list_jsonp.json?ticket=blog&pool=cbox9&lang=ko&country=KR&objectId=${encodeURIComponent(objId)}&pageSize=1&_callback=cb`;
     const res = await fetch(url, {
       signal: controller.signal,
@@ -159,7 +214,6 @@ async function fetchCommentCount(blogId: string, blogNo: string, logNo: string):
         Referer: `https://blog.naver.com/${blogId}/${logNo}`,
       },
     });
-    clearTimeout(timer);
     if (!res.ok) return null;
     const raw = await res.text();
     const s = raw.indexOf('(');
@@ -172,38 +226,48 @@ async function fetchCommentCount(blogId: string, blogNo: string, logNo: string):
     return typeof count === 'number' ? count : null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 export async function onRequest(context: { request: Request; env: Env }): Promise<Response> {
-  const corsHeaders = {
+  const baseCorsHeaders = {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
     'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  };
+  const okCorsHeaders = {
+    ...baseCorsHeaders,
     'Cache-Control': 'public, max-age=180, s-maxage=600',
   };
 
   if (context.request.method === 'OPTIONS') {
-    return new Response(null, { headers: corsHeaders });
+    return new Response(null, { headers: baseCorsHeaders });
   }
 
   const reqUrl = new URL(context.request.url);
   const rawTargetUrl = reqUrl.searchParams.get('url')?.trim() || '';
   const targetKeyword = reqUrl.searchParams.get('keyword')?.trim() || '';
 
-  if (!rawTargetUrl || !rawTargetUrl.includes('blog.naver.com')) {
+  const normalized = normalizeToMobileNaverUrl(rawTargetUrl);
+  if (!rawTargetUrl || !normalized.valid) {
     return new Response(
-      JSON.stringify({ success: false, message: '올바른 네이버 블로그 포스팅 URL이 필요합니다.' }),
-      { status: 400, headers: corsHeaders }
+      JSON.stringify({
+        success: false,
+        message: '올바른 네이버 블로그 포스팅 URL(blog.naver.com/아이디/글번호)이 필요합니다.',
+      }),
+      { status: 400, headers: baseCorsHeaders }
     );
   }
 
-  const { mobileUrl, blogId, logNo } = normalizeToMobileNaverUrl(rawTargetUrl);
+  const { mobileUrl, blogId, logNo } = normalized;
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7000);
     const startedAt = Date.now();
 
     const res = await fetch(mobileUrl, {
@@ -216,7 +280,6 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
         'Accept-Language': 'ko-KR,ko;q=0.9',
       },
     });
-    clearTimeout(timer);
 
     const ttfbMs = Date.now() - startedAt;
     if (!res.ok) {
@@ -225,7 +288,7 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
           success: false,
           message: `네이버 본문 응답 오류 (HTTP ${res.status})`,
         }),
-        { status: 502, headers: corsHeaders }
+        { status: 502, headers: baseCorsHeaders }
       );
     }
 
@@ -287,9 +350,11 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
       bodyHtml.match(/se-video|se-oembed|<video\b|naver\.com\/video|tv\.naver\.com|clip\.naver/gi) || [];
     const videoCount = Math.min(20, Math.ceil(videoMatches.length / 2));
 
-    // 구조 요소 (소제목/인용구/구분선)
-    const quoteCount = (bodyHtml.match(/se-quotation|se-module-quotation|<blockquote/gi) || []).length;
-    const headingCount = (bodyHtml.match(/se-section-text.*se-fs-fs2[48]|se-section-text.*se-fs-fs3\d|<h[1-4]\b/gi) || []).length;
+    // 구조 요소 (소제목/인용구)
+    const quoteCount = (bodyHtml.match(/se-module-quotation|<blockquote\b/gi) || []).length;
+    const seLargeFontParagraphs = (bodyHtml.match(/<p\b[^>]*>[\s\S]{0,600}?se-fs-fs(?:2[48]|3[0-8])\b[\s\S]{0,600}?<\/p>/gi) || []).length;
+    const htmlHeadings = (bodyHtml.match(/<h[1-4]\b[^>]*>/gi) || []).length;
+    const headingCount = htmlHeadings + seLargeFontParagraphs;
 
     // 문단별 순수 텍스트 추출
     const rawParagraphs = bodyHtml
@@ -321,10 +386,10 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
         word,
         count,
         density: bodyTokens.length > 0 ? Number(((count / bodyTokens.length) * 100).toFixed(1)) : 0,
-        isOverused: count >= 10,
+        isOverused: count >= 8,
       }));
 
-    const overusedKeywords = topKeywords.filter((k) => k.count >= 8);
+    const overusedKeywords = topKeywords.filter((k) => k.isOverused);
 
     // 제목-본문 키워드 일치도
     const uniqueTitleTokens = Array.from(new Set(titleTokens));
@@ -369,12 +434,18 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
     const riskyAffiliateLinks: string[] = [];
 
     for (const href of uniqueLinks) {
-      const lower = href.toLowerCase();
-      if (lower.includes('blog.naver.com') || lower.includes('m.blog.naver.com') || lower.includes('map.naver.com')) {
+      let host = '';
+      try {
+        host = new URL(href).hostname.toLowerCase();
+      } catch {
+        continue;
+      }
+      if (host === 'blog.naver.com' || host === 'm.blog.naver.com' || host === 'map.naver.com') {
         internalNaverLinks.push(href);
       } else {
         outboundLinks.push(href);
-        if (AFFILIATE_OR_SHORTENER_PATTERNS.some((p) => lower.includes(p))) {
+        const lower = href.toLowerCase();
+        if (AFFILIATE_OR_SHORTENER_PATTERNS.some((p) => host === p || host.endsWith(`.${p}`) || lower.includes(p))) {
           riskyAffiliateLinks.push(href);
         }
       }
@@ -553,13 +624,15 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
           prescriptions,
         },
       }),
-      { status: 200, headers: corsHeaders }
+      { status: 200, headers: okCorsHeaders }
     );
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : '실본문 진단 중 오류 발생';
     return new Response(JSON.stringify({ success: false, message }), {
       status: 500,
-      headers: corsHeaders,
+      headers: baseCorsHeaders,
     });
+  } finally {
+    clearTimeout(timer);
   }
 }

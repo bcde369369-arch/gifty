@@ -1,7 +1,7 @@
 /* eslint-disable */
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   X,
@@ -49,20 +49,38 @@ export default function NaverPostDeepModal({
   const [competitors, setCompetitors] = useState<CompetitorSpec[]>(post.competitors || []);
   const [competitorAvg, setCompetitorAvg] = useState<CompetitorAvg | null>(post.competitorAvg || null);
   const [isLoadingComp, setIsLoadingComp] = useState<boolean>(false);
+  const [compError, setCompError] = useState<string | null>(null);
   const [customKeyword, setCustomKeyword] = useState<string>(post.searchKeyword || '');
+  const activePostIdRef = useRef<string>(post.id);
+  const mountedRef = useRef<boolean>(true);
 
-  const runDeepAudit = async () => {
-    if (!post.link) {
+  useEffect(() => {
+    mountedRef.current = true;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      mountedRef.current = false;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [onClose]);
+
+  const runDeepAudit = async (targetPost: PostAnalysisItem = post, kwOverride?: string) => {
+    const targetId = targetPost.id;
+    if (!targetPost.link) {
       setDeepError('실제 네이버 포스팅 링크가 없어 본문 크롤링을 진행할 수 없습니다.');
       return;
     }
     setIsLoadingDeep(true);
     setDeepError(null);
-    const res = await fetchNaverPostDeepAudit(post.link, customKeyword || post.searchKeyword);
+    const res = await fetchNaverPostDeepAudit(targetPost.link, kwOverride ?? customKeyword ?? targetPost.searchKeyword);
+    if (!mountedRef.current || activePostIdRef.current !== targetId) return;
+
     if (res) {
       setDeepAudit(res);
-      onHydratePost(post.id, {
-        charCount: res.charCountWithoutSpaces || post.charCount,
+      onHydratePost(targetId, {
+        charCount: res.charCountWithoutSpaces || targetPost.charCount,
         imageCount: res.imageCount,
         gifCount: res.gifCount,
         videoCount: res.videoCount,
@@ -81,19 +99,27 @@ export default function NaverPostDeepModal({
     setIsLoadingDeep(false);
   };
 
-  const runCompetitorCompare = async (kwOverride?: string) => {
-    const kw = (kwOverride ?? customKeyword ?? post.searchKeyword ?? '').trim();
+  const runCompetitorCompare = async (kwOverride?: string, targetPost: PostAnalysisItem = post) => {
+    const targetId = targetPost.id;
+    const kw = (kwOverride ?? customKeyword ?? targetPost.searchKeyword ?? '').trim();
     if (!kw) return;
     setIsLoadingComp(true);
+    setCompError(null);
     try {
       const rankRes = await checkNaverPostRank(
         blogId,
-        { title: post.title, link: post.link, searchKeyword: kw },
+        { title: targetPost.title, link: targetPost.link, searchKeyword: kw },
         { compareTop: true }
       );
-      setCompetitors(rankRes.competitors || []);
+      if (!mountedRef.current || activePostIdRef.current !== targetId) return;
+
+      const list = rankRes.competitors || [];
+      setCompetitors(list);
       setCompetitorAvg(rankRes.competitorAvg || null);
-      onHydratePost(post.id, {
+      if (list.length === 0) {
+        setCompError('상위 1~3위 경쟁글을 수집하지 못했습니다. 다른 세부 키워드로 다시 시도해보세요.');
+      }
+      onHydratePost(targetId, {
         searchKeyword: rankRes.keyword,
         naverRank: rankRes.detectedRank,
         naverRankStatus: rankRes.rankStatus,
@@ -108,17 +134,31 @@ export default function NaverPostDeepModal({
         competitors: rankRes.competitors,
         competitorAvg: rankRes.competitorAvg,
       });
+    } catch {
+      if (mountedRef.current && activePostIdRef.current === targetId) {
+        setCompError('경쟁글 비교 요청 중 일시 오류가 발생했습니다. 다시 시도해주세요.');
+      }
     } finally {
-      setIsLoadingComp(false);
+      if (mountedRef.current && activePostIdRef.current === targetId) {
+        setIsLoadingComp(false);
+      }
     }
   };
 
   useEffect(() => {
-    if (!deepAudit && post.link) {
-      runDeepAudit();
+    activePostIdRef.current = post.id;
+    setDeepAudit(post.deepAudit || null);
+    setDeepError(null);
+    setCompetitors(post.competitors || []);
+    setCompetitorAvg(post.competitorAvg || null);
+    setCompError(null);
+    setCustomKeyword(post.searchKeyword || '');
+
+    if (!post.deepAudit && post.link) {
+      runDeepAudit(post, post.searchKeyword);
     }
     if ((!post.competitors || post.competitors.length === 0) && post.searchKeyword) {
-      runCompetitorCompare(post.searchKeyword);
+      runCompetitorCompare(post.searchKeyword, post);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [post.id]);
@@ -129,7 +169,14 @@ export default function NaverPostDeepModal({
   const myVideo = deepAudit ? deepAudit.videoCount : post.videoCount || 0;
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-slate-900/65 backdrop-blur-sm">
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-slate-900/65 backdrop-blur-sm"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+    >
       <div className="bg-white rounded-3xl w-full max-w-3xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col border border-slate-200">
         {/* 헤더 */}
         <div className="bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 p-5 sm:p-6 text-white relative shrink-0">
@@ -212,7 +259,7 @@ export default function NaverPostDeepModal({
               <Trophy size={13} />
               <span>상위 1~3위 경쟁글 격차 비교</span>
               {competitors.length > 0 && (
-                <span className="px-1.5 py-0.2 bg-indigo-100 text-indigo-700 rounded text-[10px]">
+                <span className="px-1.5 py-0.5 bg-indigo-100 text-indigo-700 rounded text-[10px]">
                   {competitors.length}건
                 </span>
               )}
@@ -240,7 +287,7 @@ export default function NaverPostDeepModal({
                   <p className="text-xs font-bold text-rose-700">⚠️ {deepError}</p>
                   <button
                     type="button"
-                    onClick={runDeepAudit}
+                    onClick={() => runDeepAudit()}
                     className="px-4 py-2 bg-rose-600 text-white rounded-xl text-xs font-black inline-flex items-center gap-1.5"
                   >
                     <RefreshCw size={13} /> 다시 크롤링하기
@@ -586,6 +633,17 @@ export default function NaverPostDeepModal({
                     ))}
                   </div>
                 </>
+              ) : compError ? (
+                <div className="p-5 bg-rose-50 border border-rose-200 rounded-2xl text-center space-y-3">
+                  <p className="text-xs font-bold text-rose-700">⚠️ {compError}</p>
+                  <button
+                    type="button"
+                    onClick={() => runCompetitorCompare()}
+                    className="px-4 py-2 bg-rose-600 text-white rounded-xl text-xs font-black inline-flex items-center gap-1.5"
+                  >
+                    <RefreshCw size={13} /> 다시 비교하기
+                  </button>
+                </div>
               ) : (
                 <div className="py-10 text-center text-xs text-slate-400 font-bold bg-slate-50 rounded-2xl border border-dashed border-slate-200">
                   상단 [상위 1~3위 실측 비교] 버튼을 눌러 현재 검색 결과 1~3위 글의 스펙을 불러오세요.

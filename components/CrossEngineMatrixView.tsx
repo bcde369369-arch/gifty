@@ -1,7 +1,7 @@
 /* eslint-disable */
 'use client';
 
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import {
   Globe,
   RefreshCw,
@@ -48,6 +48,19 @@ export default function CrossEngineMatrixView({
   const [progress, setProgress] = useState<{ current: number; total: number } | null>(null);
   const [quadrantFilter, setQuadrantFilter] = useState<QuadrantKey>('all');
   const abortRef = useRef<boolean>(false);
+  const activeBlogIdRef = useRef<string>(blogData?.blogId || '');
+
+  useEffect(() => {
+    activeBlogIdRef.current = blogData?.blogId || '';
+    abortRef.current = true;
+    setGoogleMap({});
+    setQuadrantFilter('all');
+    setIsRunning(false);
+    setProgress(null);
+    return () => {
+      abortRef.current = true;
+    };
+  }, [blogData?.blogId]);
 
   const posts = blogData?.posts || [];
 
@@ -69,6 +82,7 @@ export default function CrossEngineMatrixView({
   // 네이버 + 구글 동시 4병렬 고속 통합 진단
   const handleRunCrossScan = async () => {
     if (!blogData || isRunning || posts.length === 0) return;
+    const scanBlogId = blogData.blogId;
     abortRef.current = false;
     setIsRunning(true);
 
@@ -81,17 +95,19 @@ export default function CrossEngineMatrixView({
 
     const worker = async (startIdx: number) => {
       for (let i = startIdx; i < targetPosts.length; i += CONCURRENCY) {
-        if (abortRef.current) break;
+        if (abortRef.current || activeBlogIdRef.current !== scanBlogId) break;
         const p = updatedPosts[i];
         try {
           const [naverRes, googleRes] = await Promise.all([
             p.naverRankStatus && p.naverRankStatus !== 'pending'
               ? Promise.resolve(null)
-              : checkNaverPostRank(blogData.blogId, p),
+              : checkNaverPostRank(scanBlogId, p),
             p.link
               ? checkGoogleIndexStatus(p.link, p.title).catch(() => null)
               : Promise.resolve(null),
           ]);
+
+          if (activeBlogIdRef.current !== scanBlogId) break;
 
           if (naverRes) {
             updatedPosts[i] = {
@@ -130,45 +146,50 @@ export default function CrossEngineMatrixView({
           // ignore
         } finally {
           completed++;
-          setProgress({ current: completed, total: targetPosts.length });
+          if (activeBlogIdRef.current === scanBlogId) {
+            setProgress({ current: completed, total: targetPosts.length });
+          }
         }
       }
     };
 
     await Promise.all(Array.from({ length: CONCURRENCY }, (_, idx) => worker(idx)));
+    if (activeBlogIdRef.current !== scanBlogId) return;
+
     onUpdatePosts(updatedPosts);
     setIsRunning(false);
     setProgress(null);
   };
 
-  // 사분면 분류 집계
+  // 사분면 분류 집계 (실제 구글 색인 확인된 항목만 4분면 확정, 미확인 항목은 별도 집계)
   const classified = useMemo(() => {
     const doubleWin: PostAnalysisItem[] = [];
     const googleOnly: PostAnalysisItem[] = [];
     const naverOnly: PostAnalysisItem[] = [];
     const doubleMiss: PostAnalysisItem[] = [];
+    const unverifiedGoogleList: PostAnalysisItem[] = [];
     const pendingList: PostAnalysisItem[] = [];
 
     for (const p of posts.slice(0, 30)) {
       const nOk = getNaverExposed(p);
       const gOk = getGoogleExposed(p);
-      // 구글 공식 API 미설정(null)인 경우에도 본문/제목 적격성 휴리스틱으로 보조 분류
-      const gEffective = gOk !== null ? gOk : p.charCount >= 1100 && p.status !== 'bad';
 
       if (nOk === null) {
         pendingList.push(p);
-      } else if (nOk && gEffective) {
+      } else if (gOk === null) {
+        unverifiedGoogleList.push(p);
+      } else if (nOk && gOk) {
         doubleWin.push(p);
-      } else if (!nOk && gEffective) {
+      } else if (!nOk && gOk) {
         googleOnly.push(p);
-      } else if (nOk && !gEffective) {
+      } else if (nOk && !gOk) {
         naverOnly.push(p);
       } else {
         doubleMiss.push(p);
       }
     }
 
-    return { doubleWin, googleOnly, naverOnly, doubleMiss, pendingList };
+    return { doubleWin, googleOnly, naverOnly, doubleMiss, unverifiedGoogleList, pendingList };
   }, [posts, googleMap]);
 
   const filteredPosts = useMemo(() => {
@@ -228,6 +249,15 @@ export default function CrossEngineMatrixView({
           )}
         </div>
       </div>
+
+      {/* 구글 미확인 안내 배너 (허위 확정 분류 방지) */}
+      {classified.unverifiedGoogleList.length > 0 && (
+        <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-blue-900">
+          <div className="font-bold">
+            ℹ️ 네이버 노출 진단이 완료된 <strong>{classified.unverifiedGoogleList.length}편</strong>은 구글 공식 API 미연동 또는 구글 스캔 전 상태라 4분면 확정 수치에 임의 포함하지 않았습니다. 상단 스캔 실행 또는 아래 표의 <strong>site: 직접확인</strong>으로 실제 구글 색인을 검증하세요.
+          </div>
+        </div>
+      )}
 
       {/* 2x2 전략 매트릭스 사분면 카드 */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -400,7 +430,7 @@ export default function CrossEngineMatrixView({
                         <span className="px-2 py-1 rounded-lg font-black text-[11px] bg-rose-100 text-rose-700">
                           구글 누락 X
                         </span>
-                      ) : (
+                      ) : googleSerpUrl ? (
                         <a
                           href={googleSerpUrl}
                           target="_blank"
@@ -410,6 +440,8 @@ export default function CrossEngineMatrixView({
                           <span>site: 직접확인</span>
                           <ExternalLink size={10} />
                         </a>
+                      ) : (
+                        <span className="text-[11px] text-slate-400 font-bold">링크 없음</span>
                       )}
                     </td>
                     <td className="py-3 px-3 text-center whitespace-nowrap">

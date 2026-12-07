@@ -65,11 +65,13 @@ export default function BlogAnalyticsLabPage() {
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [selectedPost, setSelectedPost] = useState<PostAnalysisItem | null>(null);
 
-  // 실시간 네이버 검색 순위 4병렬 추적 상태 + 중지 제어
+  // 실시간 네이버 검색 순위 4병렬 추적 상태 + 중지 제어 + Race Condition 방지
   const [isCheckingRanks, setIsCheckingRanks] = useState(false);
   const [rankingProgress, setRankingProgress] = useState<{ current: number; total: number } | null>(null);
   const [singleCheckingId, setSingleCheckingId] = useState<string | null>(null);
   const rankAbortRef = useRef<boolean>(false);
+  const analyzeSeqRef = useRef<number>(0);
+  const fallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 최상위 검색엔진 스위처 & 네이버 내부 5대 탭
   const [searchEngineTab, setSearchEngineTab] = useState<'naver' | 'google'>('google');
@@ -105,7 +107,7 @@ export default function BlogAnalyticsLabPage() {
     return dateStr;
   };
 
-  // 블로그 분석 함수 (30/50/100편 확장 수집 지원)
+  // 블로그 분석 함수 (30/50/100편 확장 수집 지원 + Race Condition 방지)
   const analyzeBlog = useCallback(async (targetId?: string, customLimit?: 30 | 50 | 100) => {
     const rawId = (targetId ?? blogIdInputRef.current).trim();
     const id = extractNaverBlogId(rawId);
@@ -116,9 +118,16 @@ export default function BlogAnalyticsLabPage() {
       return;
     }
 
+    const requestSeq = ++analyzeSeqRef.current;
+    if (fallbackTimerRef.current) {
+      clearTimeout(fallbackTimerRef.current);
+      fallbackTimerRef.current = null;
+    }
+
     rankAbortRef.current = true;
     setIsCheckingRanks(false);
     setRankingProgress(null);
+    setSelectedPost(null);
 
     setBlogIdInput(id);
     setIsAnalyzing(true);
@@ -127,6 +136,7 @@ export default function BlogAnalyticsLabPage() {
 
     try {
       const realData = await fetchRealNaverBlogAnalysis(id, effectiveLimit);
+      if (requestSeq !== analyzeSeqRef.current) return;
       if (realData && realData.posts.length > 0) {
         setBlogData(realData);
         setVisibleCount(Math.min(30, realData.posts.length));
@@ -137,18 +147,29 @@ export default function BlogAnalyticsLabPage() {
       console.warn('Realtime fetch warning:', e);
     }
 
+    if (requestSeq !== analyzeSeqRef.current) return;
+
     // 네트워크/비공개 폴백
-    setTimeout(() => {
+    fallbackTimerRef.current = setTimeout(() => {
+      if (requestSeq !== analyzeSeqRef.current) return;
       const fallbackData = generateSmartBlogAnalysis(id);
       setBlogData(fallbackData);
       setVisibleCount(30);
       setAnalysisError('실시간 RSS 수집이 지연되어 샘플 분석으로 표시 중입니다. 잠시 후 다시 시도해주세요.');
       setIsAnalyzing(false);
+      fallbackTimerRef.current = null;
     }, 250);
   }, [postLimit]);
 
   useEffect(() => {
     analyzeBlog('masining', 50);
+    return () => {
+      analyzeSeqRef.current++;
+      rankAbortRef.current = true;
+      if (fallbackTimerRef.current) {
+        clearTimeout(fallbackTimerRef.current);
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -158,9 +179,12 @@ export default function BlogAnalyticsLabPage() {
     analyzeBlog(blogIdInput, nextLimit);
   };
 
-  // 4병렬 고속 전체 포스팅 실시간 진단 + 스냅샷 변동 비교 + 중지 지원
+  // 4병렬 고속 전체 포스팅 실시간 진단 + 스냅샷 변동 비교 + 중지/전환 안전 보호
   const handleCheckAllRanks = async () => {
     if (!blogData || isCheckingRanks) return;
+    const scanBlogId = blogData.blogId;
+    const scanSeq = analyzeSeqRef.current;
+
     rankAbortRef.current = false;
     setIsCheckingRanks(true);
 
@@ -173,10 +197,11 @@ export default function BlogAnalyticsLabPage() {
 
     const worker = async (startIdx: number) => {
       for (let i = startIdx; i < totalToTrack; i += CONCURRENCY) {
-        if (rankAbortRef.current) break;
+        if (rankAbortRef.current || scanSeq !== analyzeSeqRef.current) break;
         const post = updatedPosts[i];
         try {
-          const rankResult = await checkNaverPostRank(blogData.blogId, post);
+          const rankResult = await checkNaverPostRank(scanBlogId, post);
+          if (scanSeq !== analyzeSeqRef.current) break;
           updatedPosts[i] = {
             ...post,
             searchKeyword: rankResult.keyword,
@@ -195,10 +220,16 @@ export default function BlogAnalyticsLabPage() {
           console.warn(`Rank check error for post ${i}:`, err);
         } finally {
           completed++;
-          setRankingProgress({ current: completed, total: totalToTrack });
-          // 중간 진행 상황 실시간 반영 (4건마다)
-          if (completed % 4 === 0 || completed === totalToTrack) {
-            setBlogData((prev) => (prev ? recomputeBlogMetricsFromLiveRanks(prev, [...updatedPosts]) : prev));
+          if (scanSeq === analyzeSeqRef.current) {
+            setRankingProgress({ current: completed, total: totalToTrack });
+            // 중간 진행 상황 실시간 반영 (4건마다)
+            if (completed % 4 === 0 || completed === totalToTrack) {
+              setBlogData((prev) =>
+                prev && prev.blogId === scanBlogId
+                  ? recomputeBlogMetricsFromLiveRanks(prev, [...updatedPosts])
+                  : prev
+              );
+            }
           }
         }
       }
@@ -206,18 +237,32 @@ export default function BlogAnalyticsLabPage() {
 
     await Promise.all(Array.from({ length: CONCURRENCY }, (_, idx) => worker(idx)));
 
-    // 직전 스냅샷 대비 순위 변동(Diff) 계산 후 새 스냅샷 저장
-    const { posts: diffAppliedPosts, meta: snapshotMeta } = applySnapshotDiffs(blogData.blogId, updatedPosts);
-    saveNaverSnapshot(blogData.blogId, diffAppliedPosts);
+    // 스캔 중 다른 블로그로 전환된 경우 stale 데이터 덮어쓰기 원천 차단
+    if (scanSeq !== analyzeSeqRef.current) {
+      return;
+    }
 
-    setBlogData((prev) => {
-      if (!prev) return prev;
-      const recomputed = recomputeBlogMetricsFromLiveRanks(prev, diffAppliedPosts);
-      return {
-        ...recomputed,
-        snapshotMeta,
-      };
-    });
+    const wasAborted = rankAbortRef.current;
+    // 전체 완료 시에만 직전 스냅샷 대비 Diff 계산 및 새 스냅샷 덮어쓰기 (중단 시 기존 스냅샷 보존)
+    if (!wasAborted) {
+      const { posts: diffAppliedPosts, meta: snapshotMeta } = applySnapshotDiffs(scanBlogId, updatedPosts);
+      saveNaverSnapshot(scanBlogId, diffAppliedPosts);
+
+      setBlogData((prev) => {
+        if (!prev || prev.blogId !== scanBlogId) return prev;
+        const recomputed = recomputeBlogMetricsFromLiveRanks(prev, diffAppliedPosts);
+        return {
+          ...recomputed,
+          snapshotMeta,
+        };
+      });
+    } else {
+      setBlogData((prev) =>
+        prev && prev.blogId === scanBlogId
+          ? recomputeBlogMetricsFromLiveRanks(prev, [...updatedPosts])
+          : prev
+      );
+    }
 
     setIsCheckingRanks(false);
     setRankingProgress(null);
@@ -225,32 +270,38 @@ export default function BlogAnalyticsLabPage() {
 
   // 단일 포스팅 실시간 재진단
   const handleCheckSingleRank = async (post: PostAnalysisItem, customKeyword?: string) => {
-    if (!blogData || singleCheckingId) return;
+    if (!blogData || singleCheckingId || isCheckingRanks) return;
+    const targetBlogId = blogData.blogId;
+    const requestSeq = analyzeSeqRef.current;
     setSingleCheckingId(post.id);
 
     const postToCheck = customKeyword ? { ...post, searchKeyword: customKeyword } : post;
     try {
-      const rankResult = await checkNaverPostRank(blogData.blogId, postToCheck);
-      const updatedPosts = blogData.posts.map((p) =>
-        p.id === post.id
-          ? {
-              ...p,
-              searchKeyword: rankResult.keyword,
-              naverRank: rankResult.detectedRank,
-              naverRankStatus: rankResult.rankStatus,
-              rankText: rankResult.rankText,
-              statusBadge: rankResult.statusBadge,
-              diagnosticNote: rankResult.diagnosticNote,
-              detectedSection: rankResult.detectedSection,
-              isIndexed: rankResult.isIndexed,
-              indexedRank: rankResult.indexedRank,
-              naverSearchUrl: rankResult.naverSearchUrl,
-              naverBlogSearchUrl: rankResult.naverBlogSearchUrl,
-            }
-          : p
-      );
+      const rankResult = await checkNaverPostRank(targetBlogId, postToCheck);
+      if (requestSeq !== analyzeSeqRef.current) return;
 
-      setBlogData((prev) => (prev ? recomputeBlogMetricsFromLiveRanks(prev, updatedPosts) : prev));
+      setBlogData((prev) => {
+        if (!prev || prev.blogId !== targetBlogId) return prev;
+        const updatedPosts = prev.posts.map((p) =>
+          p.id === post.id
+            ? {
+                ...p,
+                searchKeyword: rankResult.keyword,
+                naverRank: rankResult.detectedRank,
+                naverRankStatus: rankResult.rankStatus,
+                rankText: rankResult.rankText,
+                statusBadge: rankResult.statusBadge,
+                diagnosticNote: rankResult.diagnosticNote,
+                detectedSection: rankResult.detectedSection,
+                isIndexed: rankResult.isIndexed,
+                indexedRank: rankResult.indexedRank,
+                naverSearchUrl: rankResult.naverSearchUrl,
+                naverBlogSearchUrl: rankResult.naverBlogSearchUrl,
+              }
+            : p
+        );
+        return recomputeBlogMetricsFromLiveRanks(prev, updatedPosts);
+      });
     } catch (e) {
       console.warn('Single rank check failed:', e);
     } finally {
@@ -530,7 +581,7 @@ export default function BlogAnalyticsLabPage() {
                             disabled={isAnalyzing}
                             className={`px-3 py-1 rounded-lg text-xs font-black transition-all ${
                               postLimit === cnt
-                                ? 'bg-indigo-600 text-white shadow-xs'
+                                ? 'bg-indigo-600 text-white shadow-sm'
                                 : 'text-slate-600 hover:text-slate-900'
                             }`}
                           >
@@ -583,7 +634,7 @@ export default function BlogAnalyticsLabPage() {
                             </span>
                           </div>
                           <div className="flex items-center gap-3.5 mb-5 pb-5 border-b border-slate-100">
-                            <div className="w-13 h-13 rounded-2xl bg-gradient-to-tr from-indigo-500 to-purple-600 p-0.5 shadow-md shrink-0">
+                            <div className="w-[52px] h-[52px] rounded-2xl bg-gradient-to-tr from-indigo-500 to-purple-600 p-0.5 shadow-md shrink-0">
                               <div className="w-12 h-12 rounded-[14px] bg-slate-900 flex items-center justify-center text-white font-black text-xl">
                                 {blogData.nickname.slice(0, 1)}
                               </div>
@@ -946,7 +997,7 @@ export default function BlogAnalyticsLabPage() {
                             return (
                               <div
                                 key={item.postId}
-                                className="bg-white p-4 rounded-2xl border border-slate-200/80 flex flex-col justify-between gap-2.5 shadow-2xs"
+                                className="bg-white p-4 rounded-2xl border border-slate-200/80 flex flex-col justify-between gap-2.5 shadow-sm"
                               >
                                 <div>
                                   <div className="flex items-center justify-between gap-2 mb-1.5">
@@ -996,7 +1047,7 @@ export default function BlogAnalyticsLabPage() {
                         <button
                           type="button"
                           onClick={() => setLabMainTab('prepublish')}
-                          className="text-xs font-black text-white bg-indigo-600 hover:bg-indigo-700 px-3.5 py-1.5 rounded-full shadow-xs transition-colors"
+                          className="text-xs font-black text-white bg-indigo-600 hover:bg-indigo-700 px-3.5 py-1.5 rounded-full shadow-sm transition-colors"
                         >
                           ✍️ 다음 글 발행 전 미리 검수하기 &rarr;
                         </button>
@@ -1216,7 +1267,7 @@ export default function BlogAnalyticsLabPage() {
                                               key={cIdx}
                                               type="button"
                                               onClick={() => handleCheckSingleRank(post, cand)}
-                                              disabled={singleCheckingId === post.id}
+                                              disabled={singleCheckingId === post.id || isCheckingRanks}
                                               className="text-[10px] bg-slate-50 hover:bg-indigo-50 text-slate-600 hover:text-indigo-700 px-1.5 py-0.5 rounded border border-slate-200"
                                             >
                                               {cand} &rarr;

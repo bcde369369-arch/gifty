@@ -102,6 +102,11 @@ const RISKY_LINK_DOMAINS = [
   'vo.la',
   'url.kr',
   'tinyurl.com',
+  'shorturl.at',
+  'buly.kr',
+  's.click.aliexpress.com',
+  'app.ac',
+  'naver.me',
 ];
 
 const DISCLOSURE_KEYWORDS = [
@@ -169,7 +174,7 @@ export function analyzePrePublishDraft(params: {
       titleStrengths.push(`핵심 키워드 '${keyword}'가 제목 앞쪽(${kwPos + 1}번째 글자)에 전진 배치되었습니다.`);
     } else if (keywordInTitle) {
       titleScore += 8;
-      titleIssues.push(`핵심 키워드가 제목 뒤쪽(${kwPos + 1}번째)에 있습니다. 앞 12자 안으로 당기면 클릭률이 올라갑니다.`);
+      titleIssues.push(`핵심 키워드가 제목 뒤쪽(${kwPos + 1}번째)에 있습니다. 앞 14자 안으로 당기면 클릭률이 올라갑니다.`);
     } else {
       titleScore -= 18;
       titleIssues.push(`제목에 타겟 키워드 '${keyword}'가 정확히 포함되지 않았습니다.`);
@@ -202,13 +207,26 @@ export function analyzePrePublishDraft(params: {
   let consecutiveTextLen = 0;
   let desertStartIdx = 0;
   paragraphs.forEach((p, idx) => {
+    // 단일 문단 자체가 180자 이상 빽빽한 경우 즉시 시각 피로 구간으로 감지
+    if (p.length >= 180) {
+      visualDeserts.push({
+        paragraphIndex: idx + 1,
+        charLength: p.length,
+        preview: p.slice(0, 48) + (p.length > 48 ? '...' : ''),
+      });
+      consecutiveTextLen = 0;
+      return;
+    }
+
     if (consecutiveTextLen === 0) desertStartIdx = idx + 1;
     consecutiveTextLen += p.length;
-    if (consecutiveTextLen >= 320) {
+    // 이미지/구분 없이 연속 텍스트가 450자 이상 쌓일 때 시작 문단 기준으로 추천 지점 표기
+    if (consecutiveTextLen >= 450) {
+      const startParagraph = paragraphs[desertStartIdx - 1] || p;
       visualDeserts.push({
         paragraphIndex: desertStartIdx,
         charLength: consecutiveTextLen,
-        preview: p.slice(0, 48) + (p.length > 48 ? '...' : ''),
+        preview: startParagraph.slice(0, 48) + (startParagraph.length > 48 ? '...' : ''),
       });
       consecutiveTextLen = 0;
     }
@@ -301,9 +319,12 @@ export function analyzePrePublishDraft(params: {
   );
   const boostedDwellSeconds = baseDwellSeconds + (plannedGifs < 2 ? (2 - plannedGifs) * 18 : 18);
 
-  const totalScore = Math.round(
-    titleScore * 0.28 + readabilityScore * 0.28 + safetyScore * 0.24 + homefeedScore * 0.2
-  );
+  const isBlankDraft = !title && !body;
+  const totalScore = isBlankDraft
+    ? 0
+    : Math.round(
+        titleScore * 0.28 + readabilityScore * 0.28 + safetyScore * 0.24 + homefeedScore * 0.2
+      );
   const grade: PrePublishAnalysisResult['grade'] =
     totalScore >= 90 ? 'S' : totalScore >= 80 ? 'A' : totalScore >= 68 ? 'B' : totalScore >= 55 ? 'C' : 'D';
 

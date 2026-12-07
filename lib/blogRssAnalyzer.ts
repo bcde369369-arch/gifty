@@ -106,6 +106,7 @@ export interface PostAnalysisItem {
   likes: number | null;
   isRealMetrics?: boolean; // 실본문 딥진단 완료 여부
   isRssEstimated?: boolean; // RSS 요약 기반 추정 여부
+  isExtendedOnly?: boolean; // 51~100편 목록 확장 수집 (본문 미포함)
   postType: '맛집/여행' | '경제/재테크' | 'IT/리뷰' | '일상';
   dwellWarning?: string;
   link?: string;
@@ -163,6 +164,7 @@ export interface BlogAnalysisResult {
   exposedKeywords: number;
   legacyLevel: string;
   legacyLevelScore: number;
+  baseLegacyLevelScore?: number; // 실시간 순위 합산 전 기초 점수 (반복 재계산 Drift 방지)
   radarScores: {
     quality: number;
     exposure: number;
@@ -390,16 +392,48 @@ function extractLinksFromHtml(html: string): string[] {
   return uniqueLinks;
 }
 
-function matchRank(links: string[], blogId: string, targetUrl: string): number | null {
-  const cleanTarget = targetUrl
-    ? targetUrl.replace('m.blog.naver.com', 'blog.naver.com').split('?')[0].toLowerCase()
-    : '';
-  const cleanBlogId = blogId.toLowerCase();
+function scoreToLegacyLevel(score: number): string {
+  if (score >= 84) return '최적화';
+  if (score >= 72) return '준최5';
+  if (score >= 60) return '준최4';
+  if (score >= 48) return '준최3';
+  if (score >= 36) return '준최2';
+  return '일반';
+}
 
-  for (let i = 0; i < links.length; i++) {
-    const l = links[i].toLowerCase();
-    if (cleanTarget && l.includes(cleanTarget)) return i + 1;
-    if (cleanBlogId && l.includes(`blog.naver.com/${cleanBlogId}/`)) return i + 1;
+function matchRank(
+  links: string[],
+  blogId: string,
+  targetUrl: string,
+  options?: { exactOnly?: boolean }
+): number | null {
+  const normalizedTarget = targetUrl
+    ? targetUrl
+        .replace(/^http:\/\//i, 'https://')
+        .replace('m.blog.naver.com', 'blog.naver.com')
+        .split('?')[0]
+        .replace(/\/$/, '')
+        .toLowerCase()
+    : '';
+  const targetLogNoMatch = normalizedTarget.match(/blog\.naver\.com\/([a-z0-9_-]+)\/(\d+)/i);
+  const targetCanonical = targetLogNoMatch
+    ? `blog.naver.com/${targetLogNoMatch[1]}/${targetLogNoMatch[2]}`
+    : normalizedTarget;
+
+  if (targetCanonical) {
+    for (let i = 0; i < links.length; i++) {
+      const l = links[i].replace(/\/$/, '').toLowerCase();
+      if (l.includes(targetCanonical)) return i + 1;
+    }
+    if (options?.exactOnly || targetLogNoMatch) return null;
+  }
+
+  const cleanBlogId = blogId.toLowerCase();
+  if (cleanBlogId) {
+    for (let i = 0; i < links.length; i++) {
+      const l = links[i].toLowerCase();
+      if (l.includes(`blog.naver.com/${cleanBlogId}/`)) return i + 1;
+    }
   }
   return null;
 }
@@ -484,7 +518,7 @@ export async function checkNaverPostRank(
 
       if (r1 && r1.ok) {
         const html = await r1.text();
-        indexedRank = matchRank(extractLinksFromHtml(html), blogId, targetUrl);
+        indexedRank = matchRank(extractLinksFromHtml(html), blogId, targetUrl, { exactOnly: Boolean(targetUrl) });
         isIndexed = indexedRank !== null;
       }
 
@@ -596,11 +630,10 @@ export async function fetchRealNaverBlogAnalysis(
     ];
 
     for (const proxyUrl of proxyUrls) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 1600);
       try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 1600);
         const res = await fetch(proxyUrl, { signal: controller.signal });
-        clearTimeout(timeoutId);
 
         if (res.ok) {
           const xml = await res.text();
@@ -613,6 +646,8 @@ export async function fetchRealNaverBlogAnalysis(
         }
       } catch {
         // next proxy
+      } finally {
+        clearTimeout(timeoutId);
       }
     }
   } catch {
@@ -658,39 +693,33 @@ export function recomputeBlogMetricsFromLiveRanks(
     else pendingCount++;
   }
 
-  // 실측 노출률이 확보되면 노출 점수와 종합 밸런스에 즉시 반영
+  // 실측 노출률이 확보되면 노출 점수와 종합 밸런스에 즉시 반영 (기초 점수 기준 1회 가중으로 Drift 방지)
+  const baseLegacyScore = blogData.baseLegacyLevelScore ?? blogData.legacyLevelScore;
   let nextExposure = blogData.radarScores.exposure;
-  let nextLegacyScore = blogData.legacyLevelScore;
+  let nextLegacyScore = baseLegacyScore;
   if (checkedTotal >= 5) {
     const exposureRate = exposedTotal / checkedTotal;
     nextExposure = Math.min(99, Math.max(25, Math.round(exposureRate * 100)));
     nextLegacyScore = Math.min(
       96,
-      Math.max(20, Math.round(blogData.legacyLevelScore * 0.6 + nextExposure * 0.4))
+      Math.max(20, Math.round(baseLegacyScore * 0.6 + nextExposure * 0.4))
     );
   }
 
-  const nextLegacyLevel =
-    nextLegacyScore >= 85
-      ? '최적화'
-      : nextLegacyScore >= 72
-      ? '준최5'
-      : nextLegacyScore >= 60
-      ? '준최4'
-      : nextLegacyScore >= 48
-      ? '준최3'
-      : nextLegacyScore >= 36
-      ? '준최2'
-      : '일반';
+  const nextLegacyLevel = scoreToLegacyLevel(nextLegacyScore);
+
+  // 본문/RSS 기반 모수만 평균에 반영 (51~100편 목록 전용 미크롤링 글로 인한 통계 왜곡 방지)
+  const measurablePosts = updatedPosts.filter((p) => !p.isExtendedOnly || p.isRealMetrics);
+  const statsPool = measurablePosts.length > 0 ? measurablePosts : updatedPosts;
 
   const avgChar = Math.round(
-    updatedPosts.reduce((acc, cur) => acc + cur.charCount, 0) / Math.max(1, updatedPosts.length)
+    statsPool.reduce((acc, cur) => acc + cur.charCount, 0) / Math.max(1, statsPool.length)
   );
   const avgImg = Number(
-    (updatedPosts.reduce((acc, cur) => acc + cur.imageCount, 0) / Math.max(1, updatedPosts.length)).toFixed(1)
+    (statsPool.reduce((acc, cur) => acc + cur.imageCount, 0) / Math.max(1, statsPool.length)).toFixed(1)
   );
   const gifUsageRate = Math.round(
-    (updatedPosts.filter((p) => p.gifCount > 0).length / Math.max(1, updatedPosts.length)) * 100
+    (statsPool.filter((p) => p.gifCount > 0).length / Math.max(1, statsPool.length)) * 100
   );
 
   const r = {
@@ -707,6 +736,7 @@ export function recomputeBlogMetricsFromLiveRanks(
     gifUsageRate,
     legacyLevel: nextLegacyLevel,
     legacyLevelScore: nextLegacyScore,
+    baseLegacyLevelScore: baseLegacyScore,
     radarScores: r,
     recent30Tiles,
     tileStats: {
@@ -883,7 +913,7 @@ export function applySnapshotDiffs(
         improvedCount++;
       } else if (deltaRank < 0) {
         changeType = 'down';
-        label = `▼ ${deltaRank}위 하락`;
+        label = `▼ ${Math.abs(deltaRank)}위 하락`;
         droppedCount++;
       }
     }
@@ -967,7 +997,7 @@ export function generateSmartBlogAnalysis(blogId: string): BlogAnalysisResult {
   const totalVisitors = neighborCount * 14;
   const avgDailyVisitors = 180 + (absHash % 450);
   const legacyLevelScore = 45 + (absHash % 28);
-  const legacyLevel = legacyLevelScore >= 65 ? '준최4' : legacyLevelScore >= 52 ? '준최3' : '준최2';
+  const legacyLevel = scoreToLegacyLevel(legacyLevelScore);
 
   const pool = REALISTIC_POST_POOLS[dominantCategory] || REALISTIC_POST_POOLS['맛집·여행'];
   const posts: PostAnalysisItem[] = [];
@@ -1040,6 +1070,7 @@ export function generateSmartBlogAnalysis(blogId: string): BlogAnalysisResult {
     exposedKeywords: Math.max(20, Math.floor(neighborCount / 80)),
     legacyLevel,
     legacyLevelScore,
+    baseLegacyLevelScore: legacyLevelScore,
     radarScores: {
       quality: 78,
       exposure: 72,
@@ -1225,6 +1256,7 @@ export function parseNaverRssXml(
         likes: null,
         isRealMetrics: false,
         isRssEstimated: true,
+        isExtendedOnly: true,
         postType,
         link: extra.link,
         topKeywords: extractKeywords(extra.title, ''),
@@ -1263,12 +1295,15 @@ export function parseNaverRssXml(
     const dominantCategory = sortedCats[0]?.[0] || '일상·리뷰';
     const topicConsistency = Math.round(((sortedCats[0]?.[1] || 0) / posts.length) * 100);
 
-    const avgDwell = Math.round(posts.reduce((acc, cur) => acc + cur.dwellSeconds, 0) / posts.length);
-    const avgCharCount = Math.round(posts.reduce((acc, cur) => acc + cur.charCount, 0) / posts.length);
+    const measurablePosts = posts.filter((p) => !p.isExtendedOnly);
+    const statsPool = measurablePosts.length > 0 ? measurablePosts : posts;
+
+    const avgDwell = Math.round(statsPool.reduce((acc, cur) => acc + cur.dwellSeconds, 0) / statsPool.length);
+    const avgCharCount = Math.round(statsPool.reduce((acc, cur) => acc + cur.charCount, 0) / statsPool.length);
     const avgImageCount = Number(
-      (posts.reduce((acc, cur) => acc + cur.imageCount, 0) / posts.length).toFixed(1)
+      (statsPool.reduce((acc, cur) => acc + cur.imageCount, 0) / statsPool.length).toFixed(1)
     );
-    const gifUsageRate = Math.round((posts.filter((p) => p.gifCount > 0).length / posts.length) * 100);
+    const gifUsageRate = Math.round((statsPool.filter((p) => p.gifCount > 0).length / statsPool.length) * 100);
 
     const neighborCount = meta?.neighborCount && meta.neighborCount > 0 ? meta.neighborCount : 0;
     const totalVisitors = meta?.totalVisitors && meta.totalVisitors > 0 ? meta.totalVisitors : 0;
@@ -1291,16 +1326,7 @@ export function parseNaverRssXml(
       92,
       Math.max(25, Math.round((qualityScore + activityScore + communicationScore + inflowScore) / 4))
     );
-    const legacyLevel =
-      legacyLevelScore >= 82
-        ? '최적화'
-        : legacyLevelScore >= 70
-        ? '준최5'
-        : legacyLevelScore >= 58
-        ? '준최4'
-        : legacyLevelScore >= 46
-        ? '준최3'
-        : '준최2';
+    const legacyLevel = scoreToLegacyLevel(legacyLevelScore);
 
     const recent30Tiles: PostRankStatus[] = posts.slice(0, 30).map((p) => p.naverRankStatus || 'pending');
 
@@ -1331,6 +1357,7 @@ export function parseNaverRssXml(
       exposedKeywords: Math.max(15, posts.length * 2),
       legacyLevel,
       legacyLevelScore,
+      baseLegacyLevelScore: legacyLevelScore,
       radarScores: {
         quality: qualityScore,
         exposure: exposureScore,

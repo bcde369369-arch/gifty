@@ -1,7 +1,7 @@
 /* eslint-disable */
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Swords,
   Search,
@@ -37,6 +37,15 @@ export default function NaverBlogVsView({
   const [rivalData, setRivalData] = useState<BlogAnalysisResult | null>(null);
   const [isComparing, setIsComparing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (defaultMyBlogId) {
+      setMyId(defaultMyBlogId);
+    }
+    if (defaultMyBlogData) {
+      setMyData(defaultMyBlogData);
+    }
+  }, [defaultMyBlogId, defaultMyBlogData]);
 
   const handleRunVs = async (e?: React.FormEvent, customRival?: string) => {
     if (e) e.preventDefault();
@@ -108,42 +117,49 @@ export default function NaverBlogVsView({
             label: '이웃 수 (소통 체급)',
             myVal: myData.neighborCount,
             rivalVal: rivalData.neighborCount,
+            hideWinWhenZero: true,
             format: (v: number) => (v > 0 ? `${v.toLocaleString()}명` : '비공개'),
           },
           {
             label: '오늘 방문자 (유입 체급)',
             myVal: myData.avgDailyVisitors,
             rivalVal: rivalData.avgDailyVisitors,
+            hideWinWhenZero: true,
             format: (v: number) => (v > 0 ? `${v.toLocaleString()}명` : '비공개'),
           },
           {
             label: '최근 30일 발행량 (활동성)',
             myVal: myData.monthlyPostCount,
             rivalVal: rivalData.monthlyPostCount,
+            hideWinWhenZero: false,
             format: (v: number) => `${v}편`,
           },
           {
             label: 'C-Rank 주제 집중도',
             myVal: myData.topicConsistency,
             rivalVal: rivalData.topicConsistency,
+            hideWinWhenZero: false,
             format: (v: number) => `${v}%`,
           },
           {
             label: '평균 글자수 (RSS 추정)',
             myVal: myData.avgCharCount,
             rivalVal: rivalData.avgCharCount,
+            hideWinWhenZero: false,
             format: (v: number) => `${v.toLocaleString()}자`,
           },
           {
             label: '평균 이미지 수',
             myVal: myData.avgImageCount,
             rivalVal: rivalData.avgImageCount,
+            hideWinWhenZero: false,
             format: (v: number) => `${v}장`,
           },
           {
             label: '움짤(GIF) 활용률',
             myVal: myData.gifUsageRate,
             rivalVal: rivalData.gifUsageRate,
+            hideWinWhenZero: false,
             format: (v: number) => `${v}%`,
           },
         ]
@@ -171,9 +187,13 @@ export default function NaverBlogVsView({
         `📝 본문 깊이 보강: 상대 평균 분량이 약 ${(rivalData.avgCharCount - myData.avgCharCount).toLocaleString()}자 더 깁니다. 비교표·실사용 장단점·FAQ 문단을 추가해 체류시간을 늘리세요.`
       );
     }
-    if (rivalData.gifUsageRate >= myData.gifUsageRate) {
+    if (rivalData.gifUsageRate > myData.gifUsageRate) {
       tips.push(
-        `🎞️ Gifty 움짤 차별화: 상대 움짤 활용률은 ${rivalData.gifUsageRate}%입니다. 핵심 장면에 3~5초 고화질 움짤 2개를 먼저 배치하면 동일 키워드에서도 체류시간 우위를 선점할 수 있습니다.`
+        `🎞️ Gifty 움짤 차별화: 상대 움짤 활용률은 ${rivalData.gifUsageRate}%로 내 블로그(${myData.gifUsageRate}%)보다 높습니다. 핵심 장면에 3~5초 고화질 움짤 2개를 배치해 체류시간 격차를 뒤집으세요.`
+      );
+    } else if (myData.gifUsageRate === 0 && rivalData.gifUsageRate === 0) {
+      tips.push(
+        `🎞️ Gifty 움짤 선점 기회: 두 블로그 모두 움짤(GIF) 활용률이 0%입니다. 먼저 핵심 장면에 3~5초 움짤 1~2개를 도입하면 동일 키워드에서 체류시간 우위를 선점할 수 있습니다.`
       );
     }
     if (tips.length === 0) {
@@ -355,8 +375,9 @@ export default function NaverBlogVsView({
 
               <div className="space-y-2.5">
                 {comparisons.map((row) => {
-                  const myWin = row.myVal > row.rivalVal;
-                  const rivalWin = row.rivalVal > row.myVal;
+                  const comparable = !(row.hideWinWhenZero && (row.myVal <= 0 || row.rivalVal <= 0));
+                  const myWin = comparable && row.myVal > row.rivalVal;
+                  const rivalWin = comparable && row.rivalVal > row.myVal;
                   return (
                     <div
                       key={row.label}
@@ -402,7 +423,7 @@ export default function NaverBlogVsView({
               {winningActions.map((tip, i) => (
                 <div
                   key={i}
-                  className="bg-white p-4 rounded-2xl border border-slate-200/80 text-xs text-slate-700 leading-relaxed font-medium shadow-2xs"
+                  className="bg-white p-4 rounded-2xl border border-slate-200/80 text-xs text-slate-700 leading-relaxed font-medium shadow-sm"
                 >
                   {tip}
                 </div>
