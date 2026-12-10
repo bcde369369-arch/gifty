@@ -721,28 +721,51 @@ export default function NeighborAnalyticsPage() {
       setRecentLogNos(targetLogNos);
       setPostCount(targetLogNos.length);
 
-      // 2단계: 자체 Edge API(/api/naver-comments)로 기간 연동 최대 20편의 정밀 댓글 행동 로그 수집
+      // 2단계: 자체 Edge API(/api/naver-comments + /api/naver-sympathy) 병렬 호출로 댓글 & 공감 실데이터 동시 수집
       setProgressStep(2);
       const collectedComments: RawNeighborComment[] = [];
+      const edgeSympathyUsers: SympathyUserActivity[] = [];
 
       if (targetId && targetLogNos.length > 0) {
         let fetchedViaEdge = false;
-        try {
-          const cController = new AbortController();
-          const cTimer = setTimeout(() => cController.abort(), 10000);
-          const cRes = await fetch(
-            `/api/naver-comments?blogId=${encodeURIComponent(targetId)}&blogNo=${encodeURIComponent(blogNoFound)}&ownerNick=${encodeURIComponent(ownerNickFound)}&logNos=${encodeURIComponent(targetLogNos.join(','))}`,
-            { signal: cController.signal }
-          );
-          clearTimeout(cTimer);
-          if (cRes.ok) {
-            const cJson = await cRes.json();
-            if (cJson?.success && Array.isArray(cJson.comments)) {
-              fetchedViaEdge = true;
-              collectedComments.push(...cJson.comments);
+        const commentsReq = (async () => {
+          try {
+            const cController = new AbortController();
+            const cTimer = setTimeout(() => cController.abort(), 10000);
+            const cRes = await fetch(
+              `/api/naver-comments?blogId=${encodeURIComponent(targetId)}&blogNo=${encodeURIComponent(blogNoFound)}&ownerNick=${encodeURIComponent(ownerNickFound)}&logNos=${encodeURIComponent(targetLogNos.join(','))}`,
+              { signal: cController.signal }
+            );
+            clearTimeout(cTimer);
+            if (cRes.ok) {
+              const cJson = await cRes.json();
+              if (cJson?.success && Array.isArray(cJson.comments)) {
+                fetchedViaEdge = true;
+                collectedComments.push(...cJson.comments);
+              }
             }
-          }
-        } catch {}
+          } catch {}
+        })();
+
+        const sympathyReq = (async () => {
+          try {
+            const sController = new AbortController();
+            const sTimer = setTimeout(() => sController.abort(), 10000);
+            const sRes = await fetch(
+              `/api/naver-sympathy?blogId=${encodeURIComponent(targetId)}&logNos=${encodeURIComponent(targetLogNos.slice(0, 15).join(','))}&maxPages=4`,
+              { signal: sController.signal }
+            );
+            clearTimeout(sTimer);
+            if (sRes.ok) {
+              const sJson = await sRes.json();
+              if (sJson?.success && Array.isArray(sJson.sympathyUsers)) {
+                edgeSympathyUsers.push(...sJson.sympathyUsers);
+              }
+            }
+          } catch {}
+        })();
+
+        await Promise.all([commentsReq, sympathyReq]);
 
         if (!fetchedViaEdge) {
           const commentResults = await Promise.all(
@@ -751,6 +774,30 @@ export default function NeighborAnalyticsPage() {
           collectedComments.push(...commentResults.flat());
         }
       }
+
+      // 확장프로그램 공감 데이터 + Edge Proxy 공감 데이터 합집합 병합
+      const mergedSympathyMap = new Map<string, SympathyUserActivity>();
+      [...extensionSympathyUsers, ...edgeSympathyUsers].forEach((u) => {
+        const key = ((u.id || u.name) || '').trim().toLowerCase();
+        if (!key) return;
+        const prev = mergedSympathyMap.get(key);
+        if (!prev) {
+          mergedSympathyMap.set(key, {
+            id: u.id,
+            name: u.name,
+            count: u.count || 1,
+            postCount: u.postCount || u.count || 1
+          });
+        } else {
+          mergedSympathyMap.set(key, {
+            id: prev.id || u.id,
+            name: prev.name || u.name,
+            count: Math.max(prev.count, u.count || 1),
+            postCount: Math.max(prev.postCount || 1, u.postCount || 1)
+          });
+        }
+      });
+      const combinedSympathyUsers = Array.from(mergedSympathyMap.values());
 
       // 3단계: 정밀 RFM · 복붙 탐지 · 6대 관계 세그먼트 엔진 실행
       setProgressStep(3);
@@ -803,7 +850,7 @@ export default function NeighborAnalyticsPage() {
       const intel = runNeighborIntelligence({
         neighbors: enrichedNeighbors,
         comments: collectedComments,
-        sympathyUsers: extensionSympathyUsers,
+        sympathyUsers: combinedSympathyUsers,
         durationMonths: durationNum,
         cutoffRatio,
         cleanupMode,
@@ -1488,14 +1535,14 @@ export default function NeighborAnalyticsPage() {
             <div className="relative z-10 space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="bg-gradient-to-r from-amber-500/20 to-orange-500/20 text-amber-300 border border-amber-400/30 px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 backdrop-blur-sm">
-                  <Sparkles size={12} className="text-amber-400" /> v2.3 30일 무반응 정리 업그레이드 (추천)
+                  <Sparkles size={12} className="text-amber-400" /> v2.3.1 공감 실측 보강 · 30일 무반응 정리 (추천)
                 </span>
-                <span className="text-[11px] text-indigo-200 font-bold">Gifty 크롬 확장 프로그램 v2.3</span>
+                <span className="text-[11px] text-indigo-200 font-bold">Gifty 크롬 확장 프로그램 v2.3.1</span>
               </div>
 
               <div>
                 <h3 className="text-lg sm:text-xl font-black text-white flex items-center gap-2">
-                  <span>30일 내글 댓글·공감 0회 자동 체크 + 멀티페이지 풀-연동!</span>
+                  <span>30일 내글 댓글·공감 0회 자동 체크 + 하이브리드 공감 100% 보호!</span>
                   <span className="text-amber-400">⚡</span>
                 </h3>
                 <p className="text-xs sm:text-sm text-indigo-100 leading-relaxed mt-1">
@@ -1505,12 +1552,12 @@ export default function NeighborAnalyticsPage() {
 
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
                 <a
-                  href="/downloads/gifty-neighbor-cleaner.zip?v=2.3.0"
-                  download="gifty-neighbor-cleaner-v2.3.zip"
+                  href="/downloads/gifty-neighbor-cleaner.zip?v=2.3.1"
+                  download="gifty-neighbor-cleaner-v2.3.1.zip"
                   className="px-4 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white font-black text-xs rounded-xl shadow-md transition-all flex items-center gap-1.5 active:scale-95 cursor-pointer"
                 >
                   <Download size={14} />
-                  <span>📥 확장 프로그램 v2.3 다운로드 (.zip)</span>
+                  <span>📥 확장 프로그램 v2.3.1 다운로드 (.zip)</span>
                 </a>
 
                 <button
@@ -2609,12 +2656,12 @@ export default function NeighborAnalyticsPage() {
                             <p className="text-[11px] text-slate-300">다운로드 후 압축을 풀어주세요.</p>
                           </div>
                           <a
-                            href="/downloads/gifty-neighbor-cleaner.zip?v=2.3.0"
-                            download="gifty-neighbor-cleaner-v2.3.zip"
+                            href="/downloads/gifty-neighbor-cleaner.zip?v=2.3.1"
+                            download="gifty-neighbor-cleaner-v2.3.1.zip"
                             className="px-4 py-2 bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-black text-xs rounded-xl shadow transition-all flex items-center gap-1.5 shrink-0"
                           >
                             <Download size={14} />
-                            <span>📥 확장 프로그램 v2.3 다운로드 (.zip)</span>
+                            <span>📥 확장 프로그램 v2.3.1 다운로드 (.zip)</span>
                           </a>
                         </div>
 
@@ -3736,12 +3783,12 @@ export default function NeighborAnalyticsPage() {
                   <div>반드시 <span className="bg-amber-200/80 px-1.5 py-0.5 rounded font-black text-amber-950">[압축 풀기(X)]</span> 버튼을 누르셔야 정상 작동합니다! (임시 실행 X)</div>
                 </div>
                 <a
-                  href="/downloads/gifty-neighbor-cleaner.zip?v=2.3.0"
-                  download="gifty-neighbor-cleaner-v2.3.zip"
+                  href="/downloads/gifty-neighbor-cleaner.zip?v=2.3.1"
+                  download="gifty-neighbor-cleaner-v2.3.1.zip"
                   className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl transition-all shadow-sm flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer mt-1"
                 >
                   <Download size={14} />
-                  <span>📥 v2.3 패키지 다운로드 (.zip)</span>
+                  <span>📥 v2.3.1 패키지 다운로드 (.zip)</span>
                 </a>
               </div>
 
@@ -3803,12 +3850,12 @@ export default function NeighborAnalyticsPage() {
 
             <div className="flex gap-2 pt-2 border-t border-slate-100">
               <a
-                href="/downloads/gifty-neighbor-cleaner.zip?v=2.3.0"
-                download="gifty-neighbor-cleaner-v2.3.zip"
+                href="/downloads/gifty-neighbor-cleaner.zip?v=2.3.1"
+                download="gifty-neighbor-cleaner-v2.3.1.zip"
                 className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs transition-colors flex items-center justify-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
               >
                 <Download size={15} />
-                <span>v2.3 다운로드 시작 (.zip)</span>
+                <span>v2.3.1 다운로드 시작 (.zip)</span>
               </a>
               <button
                 type="button"
