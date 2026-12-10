@@ -97,7 +97,7 @@ export interface IntelligentInactiveNeighbor {
   group?: string;
   selected: boolean;
   confidence: number;           // 정리 확신도 (50~99%)
-  riskTag: '탈퇴/비공개' | '새글소식 OFF' | '장기 휴면' | '장기 무소통' | '관찰 권장';
+  riskTag: '탈퇴/비공개' | '새글소식 OFF' | '30일 무반응' | '장기 휴면' | '장기 무소통' | '관찰 권장';
   daysSinceLastPost?: number | null;
   daysSinceAdded?: number | null;
 }
@@ -500,6 +500,7 @@ export function runNeighborIntelligence(params: {
   sympathyUsers: SympathyUserActivity[];
   durationMonths: 1 | 3 | 6;
   cutoffRatio: number;
+  cleanupMode?: 'ratio' | 'no_interact_30d';
   protectedKeywords: string[];
   prevTopCommunicators: Array<{ id: string; nickname: string; rank: number }>;
   prevInactiveIds: Set<string>;
@@ -512,6 +513,7 @@ export function runNeighborIntelligence(params: {
     sympathyUsers,
     durationMonths,
     cutoffRatio,
+    cleanupMode = 'ratio',
     protectedKeywords,
     prevTopCommunicators,
     prevInactiveIds,
@@ -519,7 +521,8 @@ export function runNeighborIntelligence(params: {
     hasExtensionMetrics
   } = params;
 
-  const graceDays = durationMonths === 1 ? 14 : durationMonths === 6 ? 60 : 30;
+  const isNoInteract30d = cleanupMode === 'no_interact_30d';
+  const graceDays = isNoInteract30d ? 30 : durationMonths === 1 ? 14 : durationMonths === 6 ? 60 : 30;
   const ghostThresholdDays = durationMonths === 1 ? 30 : durationMonths === 6 ? 90 : 60;
   const hasSympathyData = sympathyUsers.length > 0;
 
@@ -769,8 +772,74 @@ export function runNeighborIntelligence(params: {
   const ghostCandidates = evaluatedList.filter((ev) => ev.segment === 'GHOST');
   const inactiveNeighbors: IntelligentInactiveNeighbor[] = [];
 
-  // 확장프로그램 실측 메타(최근글 날짜 / 새글소식 OFF / 탈퇴)가 있는 경우 근거 중심 선별
-  if (hasExtensionMetrics) {
+  if (isNoInteract30d) {
+    // 🔥 전용 모드: 최근 30일 내 내 글에 댓글·공감 0회인 이웃 전원 선별 (보호 그룹·30일 새이웃·화이트리스트는 이미 제외됨)
+    ghostCandidates.forEach((ev) => {
+      const n = ev.neighbor;
+      if (n.isDeletedOrPrivate) {
+        inactiveNeighbors.push({
+          id: n.id,
+          nickname: n.nickname,
+          group: n.group || '기본그룹',
+          reason: '탈퇴·비공개·운영중지 의심 (30일 반응 0회)',
+          selected: false,
+          confidence: 99,
+          riskTag: '탈퇴/비공개',
+          daysSinceLastPost: n.daysSinceLastPost,
+          daysSinceAdded: ev.daysSinceAdded
+        });
+        return;
+      }
+      if (n.isOff) {
+        inactiveNeighbors.push({
+          id: n.id,
+          nickname: n.nickname,
+          group: n.group || '기본그룹',
+          reason: '새글소식 OFF · 최근 30일 내글 댓글·공감 0회',
+          selected: false,
+          confidence: 93,
+          riskTag: '새글소식 OFF',
+          daysSinceLastPost: n.daysSinceLastPost,
+          daysSinceAdded: ev.daysSinceAdded
+        });
+        return;
+      }
+      if (typeof n.daysSinceLastPost === 'number' && n.daysSinceLastPost >= 60) {
+        const postTxt = n.daysSinceLastPost >= 999 ? '발행 글 없음' : `최근글 ${n.daysSinceLastPost}일 전`;
+        inactiveNeighbors.push({
+          id: n.id,
+          nickname: n.nickname,
+          group: n.group || '기본그룹',
+          reason: `${postTxt} · 최근 30일 내글 댓글·공감 0회`,
+          selected: false,
+          confidence: 90,
+          riskTag: '장기 휴면',
+          daysSinceLastPost: n.daysSinceLastPost,
+          daysSinceAdded: ev.daysSinceAdded
+        });
+        return;
+      }
+
+      const conf = hasSympathyData ? 86 : validNeighborComments.length > 0 ? 78 : 68;
+      const scopeLabel = hasSympathyData ? '댓글·공감' : '댓글';
+      const selfActNote =
+        typeof n.daysSinceLastPost === 'number' && n.daysSinceLastPost < 60
+          ? ` (본인 새글 ${n.daysSinceLastPost}일 전)`
+          : '';
+      inactiveNeighbors.push({
+        id: n.id,
+        nickname: n.nickname,
+        group: n.group || '기본그룹',
+        reason: `최근 30일 내글 ${scannedPostCount}편 ${scopeLabel} 0회${selfActNote}`,
+        selected: false,
+        confidence: conf,
+        riskTag: '30일 무반응',
+        daysSinceLastPost: n.daysSinceLastPost,
+        daysSinceAdded: ev.daysSinceAdded
+      });
+    });
+  } else if (hasExtensionMetrics) {
+    // 확장프로그램 실측 메타(최근글 날짜 / 새글소식 OFF / 탈퇴)가 있는 경우 근거 중심 선별
     ghostCandidates.forEach((ev) => {
       const n = ev.neighbor;
       if (n.isDeletedOrPrivate) {
@@ -1137,6 +1206,24 @@ export function runNeighborIntelligence(params: {
 
   // 동적 AI 처방전 생성
   const prescriptions: PrescriptionItem[] = [];
+
+  if (isNoInteract30d && scannedPostCount < 3) {
+    prescriptions.push({
+      level: 'warn',
+      title: `최근 30일 내 발행 글이 ${scannedPostCount}편뿐입니다`,
+      detail: `발행 글이 적을 때 [30일 무반응 정리]를 적용하면 평소 소통하는 이웃이 우연히 포함될 수 있습니다. 삭제 전 [🛡️ 보호] 버튼으로 꼭 한 번 확인해 주세요.`,
+      actionTab: 'inactive',
+      actionLabel: '무소통 명단 검수하기'
+    });
+  }
+
+  if (isNoInteract30d && !hasSympathyData) {
+    prescriptions.push({
+      level: 'tip',
+      title: '공감(하트)까지 포함하려면 크롬 확장 프로그램 v2.3 연동을 추천해요',
+      detail: `웹 단독 분석은 공개 댓글 기준이며, 네이버 정책상 단순 방문(눈팅) 기록은 비공개입니다. 확장 프로그램 v2.3으로 연동하면 30일 내 하트만 누른 조용한 공감 팬까지 100% 보호됩니다.`
+    });
+  }
 
   if (segmentCounts.unreplied > 0) {
     prescriptions.push({
