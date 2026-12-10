@@ -15,69 +15,78 @@ export interface SympathyUserItem {
 }
 
 interface RawSympathyItem {
+  userId?: string;
+  userNickName?: string;
+  userBlogName?: string;
   blogId?: string;
   domainIdOrBlogId?: string;
   id?: string;
-  userId?: string;
   nickName?: string;
   nickname?: string;
   blogName?: string;
   profileNickname?: string;
+  addDate?: number;
+  deletedBlog?: boolean;
   timestamp?: string | number;
 }
 
 function extractUsersFromJson(jsonData: unknown): {
   valid: boolean;
   users: Array<{ id: string; name: string }>;
-  nextTimestamp: string;
+  nextTimeStamp: number;
   rawLen: number;
 } {
   if (!jsonData || typeof jsonData !== 'object') {
-    return { valid: false, users: [], nextTimestamp: '', rawLen: 0 };
+    return { valid: false, users: [], nextTimeStamp: -1, rawLen: 0 };
   }
   const obj = jsonData as {
     isSuccess?: boolean;
     success?: boolean;
     result?: {
+      sympathyUserViewList?: RawSympathyItem[];
       items?: RawSympathyItem[];
       sympathyUserList?: RawSympathyItem[];
       sympathyUsers?: RawSympathyItem[];
       list?: RawSympathyItem[];
-      nextTimestamp?: string | number;
-      lastTimestamp?: string | number;
+      nextTimeStamp?: number | string;
+      nextTimestamp?: number | string;
+      lastTimestamp?: number | string;
     };
   };
 
   const res = obj.result;
   if (!res || typeof res !== 'object') {
-    return { valid: false, users: [], nextTimestamp: '', rawLen: 0 };
+    return { valid: false, users: [], nextTimeStamp: -1, rawLen: 0 };
   }
 
-  const items = res.items || res.sympathyUserList || res.sympathyUsers || res.list || [];
+  const items =
+    res.sympathyUserViewList ||
+    res.items ||
+    res.sympathyUserList ||
+    res.sympathyUsers ||
+    res.list ||
+    [];
   if (!Array.isArray(items)) {
-    return { valid: false, users: [], nextTimestamp: '', rawLen: 0 };
+    return { valid: false, users: [], nextTimeStamp: -1, rawLen: 0 };
   }
 
   const users: Array<{ id: string; name: string }> = [];
   items.forEach((u) => {
-    if (!u || typeof u !== 'object') return;
-    const id = String(u.blogId || u.domainIdOrBlogId || u.id || u.userId || '').trim();
-    const name = String(u.nickName || u.nickname || u.profileNickname || u.blogName || '').trim();
+    if (!u || typeof u !== 'object' || u.deletedBlog) return;
+    const id = String(u.userId || u.blogId || u.domainIdOrBlogId || u.id || '').trim();
+    const name = String(u.userNickName || u.nickName || u.nickname || u.profileNickname || u.userBlogName || u.blogName || '').trim();
     if (id || name) {
       users.push({ id, name });
     }
   });
 
-  const nextTs =
-    res.nextTimestamp ||
-    res.lastTimestamp ||
-    (items.length > 0 ? items[items.length - 1]?.timestamp : '') ||
-    '';
+  const rawNext = res.nextTimeStamp ?? res.nextTimestamp ?? res.lastTimestamp ?? -1;
+  const nextTimeStamp = typeof rawNext === 'number' ? rawNext : parseInt(String(rawNext), 10);
 
   return {
     valid: true,
     users,
-    nextTimestamp: nextTs ? String(nextTs) : '',
+    nextTimeStamp: Number.isNaN(nextTimeStamp) ? -1 : nextTimeStamp,
     rawLen: items.length
   };
 }
@@ -89,12 +98,12 @@ async function fetchSympathyForPost(
 ): Promise<{ ok: boolean; users: Array<{ id: string; name: string }> }> {
   const endpoints = [
     {
-      base: `https://m.blog.naver.com/api/blogs/${encodeURIComponent(blogId)}/posts/${encodeURIComponent(logNo)}/sympathy-users?itemCount=60`,
+      base: `https://m.blog.naver.com/api/blogs/${encodeURIComponent(blogId)}/posts/${encodeURIComponent(logNo)}/sympathy-users?categoryId=POST&itemCount=100`,
       referer: `https://m.blog.naver.com/${encodeURIComponent(blogId)}/${encodeURIComponent(logNo)}`,
       ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
     },
     {
-      base: `https://blog.naver.com/api/blogs/${encodeURIComponent(blogId)}/posts/${encodeURIComponent(logNo)}/sympathy-users?itemCount=60`,
+      base: `https://blog.naver.com/api/blogs/${encodeURIComponent(blogId)}/posts/${encodeURIComponent(logNo)}/sympathy-users?categoryId=POST&itemCount=100`,
       referer: `https://blog.naver.com/${encodeURIComponent(blogId)}/${encodeURIComponent(logNo)}`,
       ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
     }
@@ -104,14 +113,13 @@ async function fetchSympathyForPost(
     const collected: Array<{ id: string; name: string }> = [];
     const seen = new Set<string>();
     let endpointOk = false;
-    let timestamp = '';
+    let cursorTs = Date.now();
 
     for (let page = 0; page < maxPages; page++) {
       try {
-        const tsParam = timestamp ? `&timestamp=${encodeURIComponent(timestamp)}` : '';
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 3200);
-        const res = await fetch(`${ep.base}${tsParam}`, {
+        const timer = setTimeout(() => controller.abort(), 3500);
+        const res = await fetch(`${ep.base}&timeStamp=${cursorTs}`, {
           signal: controller.signal,
           headers: {
             'User-Agent': ep.ua,
@@ -140,12 +148,12 @@ async function fetchSympathyForPost(
         });
 
         const hasMore =
-          parsed.rawLen >= 60 &&
-          Boolean(parsed.nextTimestamp) &&
-          parsed.nextTimestamp !== timestamp &&
+          parsed.nextTimeStamp > 0 &&
+          parsed.nextTimeStamp !== cursorTs &&
+          parsed.rawLen >= 50 &&
           added > 0;
         if (!hasMore) break;
-        timestamp = parsed.nextTimestamp;
+        cursorTs = parsed.nextTimeStamp;
       } catch {
         break;
       }
