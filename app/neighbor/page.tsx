@@ -2378,11 +2378,13 @@ export default function NeighborAnalyticsPage() {
                       <UserX size={20} className="text-rose-500" /> 실제 무소통 이웃 명단 ({inactiveNeighbors.length}명)
                     </h3>
                     <p className="text-xs text-slate-500 mt-1">
-                      네이버 [새글순(자동)] 정렬 기준 가장 오랫동안 새 글을 발행하지 않은 하위 {Math.round(cutoffRatio * 100)}% 정리 대상 후보입니다.
+                      {cleanupMode === 'no_interact_30d'
+                        ? '최근 30일 내 내 글에 댓글·공감 반응이 0회인 이웃 후보입니다. (방문 기록은 네이버 비공개 · 보호 그룹/30일 새이웃 자동 제외)'
+                        : `네이버 [새글순(자동)] 정렬 기준 가장 오랫동안 새 글을 발행하지 않은 하위 ${Math.round(cutoffRatio * 100)}% 정리 대상 후보입니다.`}
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                     <button
                       type="button"
                       onClick={handleCopyInactiveList}
@@ -3188,7 +3190,7 @@ export default function NeighborAnalyticsPage() {
                         </div>
                         {diagnostics?.avgSympathyPerPost === null && (
                           <p className="text-[10px] text-slate-400 mt-1">
-                            💡 크롬 확장 프로그램 v2.2로 연동하면 글당 실제 공감(하트) 수와 조용한 공감 팬까지 함께 실측됩니다.
+                            💡 크롬 확장 프로그램 v2.3로 연동하면 글당 실제 공감(하트) 수와 조용한 공감 팬까지 함께 실측됩니다.
                           </p>
                         )}
                       </div>
