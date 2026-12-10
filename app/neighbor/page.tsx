@@ -36,6 +36,18 @@ import {
   ArrowUpRight
 } from 'lucide-react';
 import CoupangSupportCard from '@/components/CoupangSupportCard';
+import {
+  runNeighborIntelligence,
+  selectLogNosForDuration,
+  type IntelligentCommunicator,
+  type IntelligentInactiveNeighbor,
+  type ChurnRiskNeighbor,
+  type HealthDiagnostics,
+  type RawNeighborComment,
+  type SympathyUserActivity,
+  type EnrichedParsedNeighbor,
+  type PostMeta
+} from '@/lib/neighborIntelligence';
 
 interface ParsedNeighbor {
   id: string;
@@ -44,7 +56,7 @@ interface ParsedNeighbor {
   group?: string;
 }
 
-interface Communicator {
+type Communicator = Partial<IntelligentCommunicator> & {
   rank: number;
   id: string;
   nickname: string;
@@ -57,16 +69,16 @@ interface Communicator {
   isProtected?: boolean;
   statusBadge?: 'VIP' | 'NEW' | 'WARNING' | 'ACTIVE';
   lastActiveDate?: string;
-  giveAndTake?: '서로 소통형' | '답방 권장' | '열혈 팬형';
-}
+  giveAndTake?: string;
+};
 
-interface InactiveNeighbor {
+type InactiveNeighbor = Partial<IntelligentInactiveNeighbor> & {
   id: string;
   nickname: string;
   reason: string;
   group?: string;
   selected: boolean;
-}
+};
 
 interface AnalysisRecord {
   id: string;
@@ -77,6 +89,8 @@ interface AnalysisRecord {
   healthScore: number;
   topCommunicators: Communicator[];
   inactiveNeighbors: InactiveNeighbor[];
+  churnRiskNeighbors?: ChurnRiskNeighbor[];
+  diagnostics?: HealthDiagnostics | null;
   trend: {
     vipCount: number;
     newCount: number;
@@ -109,8 +123,8 @@ export default function NeighborAnalyticsPage() {
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showExtensionModal, setShowExtensionModal] = useState(false);
   const [visitedToday, setVisitedToday] = useState<Record<string, boolean>>({});
-  const [routineFilter, setRoutineFilter] = useState<'all' | 'unvisited' | 'visited'>('all');
-  const [topFilter, setTopFilter] = useState<'all' | 'vip' | 'new' | 'unvisited'>('all');
+  const [routineFilter, setRoutineFilter] = useState<'all' | 'unvisited' | 'unreplied' | 'visited'>('all');
+  const [topFilter, setTopFilter] = useState<'all' | 'vip' | 'unreplied' | 'rising' | 'silent' | 'bot' | 'unvisited'>('all');
   const [copiedTemplateIdx, setCopiedTemplateIdx] = useState<number | null>(null);
   const [trendData, setTrendData] = useState<{
     vipCount: number;
@@ -119,6 +133,25 @@ export default function NeighborAnalyticsPage() {
     inactiveCount: number;
   }>({ vipCount: 0, newCount: 0, warningCount: 0, inactiveCount: 0 });
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+
+  // 🧠 v3.0 정밀·지능형 CRM 확장 상태 (확장프로그램 풀-데이터, 4대 진단, 이탈위험, 최신글 프리뷰)
+  const [extensionMetaMap, setExtensionMetaMap] = useState<
+    Record<
+      string,
+      {
+        daysSinceLastPost?: number | null;
+        isOff?: boolean;
+        isDeletedOrPrivate?: boolean;
+        isProtectedGroup?: boolean;
+      }
+    >
+  >({});
+  const [extensionSympathyUsers, setExtensionSympathyUsers] = useState<SympathyUserActivity[]>([]);
+  const [diagnostics, setDiagnostics] = useState<HealthDiagnostics | null>(null);
+  const [churnRiskNeighbors, setChurnRiskNeighbors] = useState<ChurnRiskNeighbor[]>([]);
+  const [latestPostPreviewMap, setLatestPostPreviewMap] = useState<
+    Record<string, { loading?: boolean; title?: string; pubDate?: string; link?: string; error?: boolean }>
+  >({});
 
   // 분석 결과 상태
   const [totalParsedCount, setTotalParsedCount] = useState(0);
@@ -132,15 +165,25 @@ export default function NeighborAnalyticsPage() {
   const [recentLogNos, setRecentLogNos] = useState<string[]>([]);
   const [errorMsg, setErrorMsg] = useState('');
 
-  // 💾 컴포넌트 마운트 시 로컬스토리지 히스토리 & 당일 답방 현황 로드 + 확장프로그램 v2.1 브릿지 수신
+  // 💾 컴포넌트 마운트 시 로컬스토리지 히스토리 · 영구 화이트리스트 · 당일 답방 현황 로드 + 확장프로그램 v2.2 브릿지 수신
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
     const applyExtensionSyncPayload = (syncData: {
+      version?: string;
       blogId?: string;
       text?: string;
       count?: number;
-      rows?: Array<{ nickname?: string; blogId?: string }>;
+      sympathyCount?: number;
+      sympathyUsers?: SympathyUserActivity[];
+      rows?: Array<{
+        nickname?: string;
+        blogId?: string;
+        daysSinceLastPost?: number | null;
+        isOff?: boolean;
+        isDeletedOrPrivate?: boolean;
+        isProtectedGroup?: boolean;
+      }>;
       timestamp?: number;
     }) => {
       if (!syncData?.text) return;
@@ -151,19 +194,49 @@ export default function NeighborAnalyticsPage() {
 
       if (Array.isArray(syncData.rows) && syncData.rows.length > 0) {
         const mapped: Record<string, string> = {};
-        syncData.rows.forEach((r) => {
-          if (r.nickname && r.blogId) {
-            mapped[r.nickname.trim()] = r.blogId.trim();
+        const metaMap: Record<
+          string,
+          {
+            daysSinceLastPost?: number | null;
+            isOff?: boolean;
+            isDeletedOrPrivate?: boolean;
+            isProtectedGroup?: boolean;
           }
+        > = {};
+        syncData.rows.forEach((r) => {
+          const cleanNick = (r.nickname || '').trim();
+          const cleanId = (r.blogId || '').trim();
+          if (cleanNick && cleanId) {
+            mapped[cleanNick] = cleanId;
+          }
+          const metaObj = {
+            daysSinceLastPost: r.daysSinceLastPost,
+            isOff: r.isOff,
+            isDeletedOrPrivate: r.isDeletedOrPrivate,
+            isProtectedGroup: r.isProtectedGroup
+          };
+          if (cleanId) metaMap[cleanId.toLowerCase()] = metaObj;
+          if (cleanNick) metaMap[cleanNick.toLowerCase()] = metaObj;
         });
         if (Object.keys(mapped).length > 0) {
           setExtractedIdMap((prev) => ({ ...prev, ...mapped }));
         }
+        if (Object.keys(metaMap).length > 0) {
+          setExtensionMetaMap(metaMap);
+        }
+      }
+
+      if (Array.isArray(syncData.sympathyUsers) && syncData.sympathyUsers.length > 0) {
+        setExtensionSympathyUsers(syncData.sympathyUsers);
       }
 
       const countLabel = syncData.count ? `${syncData.count}명의 ` : '';
+      const sympathyLabel =
+        Array.isArray(syncData.sympathyUsers) && syncData.sympathyUsers.length > 0
+          ? ` + 공감(하트) 팬 ${syncData.sympathyUsers.length}명 실데이터`
+          : '';
       setSyncNotice(
-        `⚡ 크롬 확장 프로그램 v2.1에서 ${syncData.blogId ? syncData.blogId + '님의 ' : ''}${countLabel}이웃 데이터를 자동 연동했습니다! 아래 [실제 이웃 소통 진단 시작] 버튼을 눌러 바로 확인하세요.`
+        `⚡ 크롬 확장 프로그램 v${syncData.version || '2.2'}에서 ${syncData.blogId ? syncData.blogId + '님의 ' : ''}${countLabel}이웃 메타데이터${sympathyLabel}를 정밀 연동했습니다! 아래 [실제 이웃 소통 진단 시작] 버튼을 눌러 RFM 정밀 분석을 실행하세요.`
       );
       try {
         localStorage.removeItem('gifty_extension_sync_data');
@@ -171,6 +244,11 @@ export default function NeighborAnalyticsPage() {
     };
 
     try {
+      const savedWhitelist = localStorage.getItem('gifty_neighbor_whitelist_v1');
+      if (savedWhitelist && savedWhitelist.trim()) {
+        setProtectedNames(savedWhitelist);
+      }
+
       const savedRecords = localStorage.getItem('gifty_neighbor_records_v1');
       if (savedRecords) {
         const parsed = JSON.parse(savedRecords);
@@ -391,8 +469,8 @@ export default function NeighborAnalyticsPage() {
     }
   };
 
-  // 네이버 블로그 특정 글의 공개 댓글 작성자 실시간 조회 (JSONP 기법)
-  const fetchPostComments = (targetBlogId: string, logNo: string): Promise<Array<{ userId: string; userName: string }>> => {
+  // 네이버 블로그 특정 글의 공개 댓글 정밀 조회 (JSONP 보조 fallback)
+  const fetchPostComments = (targetBlogId: string, logNo: string): Promise<RawNeighborComment[]> => {
     return new Promise((resolve) => {
       if (typeof window === 'undefined') {
         resolve([]);
@@ -424,16 +502,32 @@ export default function NeighborAnalyticsPage() {
               commentList?: Array<{
                 userId?: string;
                 userName?: string;
+                regTime?: string;
+                contents?: string;
+                secret?: boolean;
+                commentNo?: string | number;
+                parentCommentNo?: string | number;
                 deleted?: boolean;
               }>;
             };
           };
           if (res?.success && Array.isArray(res.result?.commentList)) {
-            const list = res.result.commentList
+            const list: RawNeighborComment[] = res.result.commentList
               .filter((c) => !c.deleted && c.userName)
               .map((c) => ({
                 userId: (c.userId || '').trim(),
-                userName: (c.userName || '').trim()
+                userName: (c.userName || '').trim(),
+                logNo,
+                regTime: (c.regTime || '').trim(),
+                contents: (c.contents || '').trim().slice(0, 180),
+                secret: Boolean(c.secret),
+                commentNo: String(c.commentNo || ''),
+                parentCommentNo: String(c.parentCommentNo || ''),
+                isReply: Boolean(
+                  c.parentCommentNo && c.commentNo && String(c.parentCommentNo) !== String(c.commentNo)
+                ),
+                isBlogOwner: false,
+                authorReplied: false
               }));
             resolve(list);
           } else {
@@ -542,16 +636,16 @@ export default function NeighborAnalyticsPage() {
     setHasResult(false);
 
     try {
-      // 1단계: 자체 Edge API(/api/naver-rss)로 최근 글 logNo & 숫자 blogNo 실시간 추출
-      const logNos: string[] = [];
-      let postCountFound = 0;
+      // 1단계: 자체 Edge API(/api/naver-rss?limit=100)로 기간 연동 포스팅 목록 + blogNo + ownerNick 수집
+      const recentPosts: PostMeta[] = [];
       let blogNoFound = '';
+      let ownerNickFound = '';
 
       if (targetId) {
         try {
           const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 5000);
-          const apiRes = await fetch(`/api/naver-rss?blogId=${encodeURIComponent(targetId)}`, {
+          const timeoutId = setTimeout(() => controller.abort(), 6000);
+          const apiRes = await fetch(`/api/naver-rss?blogId=${encodeURIComponent(targetId)}&limit=100`, {
             signal: controller.signal
           });
           clearTimeout(timeoutId);
@@ -560,18 +654,27 @@ export default function NeighborAnalyticsPage() {
             const json = await apiRes.json();
             if (json?.success && json.data) {
               blogNoFound = json.data.blogNo || '';
-              if (Array.isArray(json.data.recentLogNos) && json.data.recentLogNos.length > 0) {
-                logNos.push(...json.data.recentLogNos);
-                postCountFound = json.data.recentLogNos.length;
+              ownerNickFound = json.data.nickname || '';
+              if (Array.isArray(json.data.recentPosts) && json.data.recentPosts.length > 0) {
+                json.data.recentPosts.forEach((p: PostMeta) => {
+                  if (p.logNo) recentPosts.push({ logNo: String(p.logNo), title: p.title, pubDate: p.pubDate });
+                });
+              } else if (Array.isArray(json.data.recentLogNos) && json.data.recentLogNos.length > 0) {
+                json.data.recentLogNos.forEach((no: string) => recentPosts.push({ logNo: String(no) }));
               } else if (json.data.xml) {
                 const parser = new DOMParser();
                 const xml = parser.parseFromString(json.data.xml, 'text/xml');
                 const items = xml.querySelectorAll('item');
-                postCountFound = items.length;
                 items.forEach((item) => {
                   const link = item.querySelector('link')?.textContent || '';
                   const m = link.match(/\/(\d{8,15})/) || link.match(/logNo=(\d{8,15})/);
-                  if (m && m[1]) logNos.push(m[1]);
+                  if (m && m[1]) {
+                    recentPosts.push({
+                      logNo: m[1],
+                      title: item.querySelector('title')?.textContent || '',
+                      pubDate: item.querySelector('pubDate')?.textContent || ''
+                    });
+                  }
                 });
               }
             }
@@ -580,7 +683,7 @@ export default function NeighborAnalyticsPage() {
           // 자체 API 미지원(로컬 dev 등) 시 fallback 시도
         }
 
-        if (logNos.length === 0) {
+        if (recentPosts.length === 0) {
           try {
             const rssUrl = `https://rss.blog.naver.com/${targetId}.xml`;
             const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(rssUrl)}`;
@@ -594,49 +697,39 @@ export default function NeighborAnalyticsPage() {
               const parser = new DOMParser();
               const xml = parser.parseFromString(text, 'text/xml');
               const items = xml.querySelectorAll('item');
-              postCountFound = items.length;
               items.forEach((item) => {
                 const link = item.querySelector('link')?.textContent || '';
                 const m = link.match(/\/(\d{8,15})/) || link.match(/logNo=(\d{8,15})/);
-                if (m && m[1]) logNos.push(m[1]);
+                if (m && m[1]) {
+                  recentPosts.push({
+                    logNo: m[1],
+                    title: item.querySelector('title')?.textContent || '',
+                    pubDate: item.querySelector('pubDate')?.textContent || ''
+                  });
+                }
               });
             }
           } catch {}
         }
       }
+
+      const durationNum = Number(duration) as 1 | 3 | 6;
+      const targetLogNos = selectLogNosForDuration(recentPosts, durationNum, 20);
       setResolvedBlogNo(blogNoFound);
-      setRecentLogNos(logNos);
-      setPostCount(postCountFound);
+      setRecentLogNos(targetLogNos);
+      setPostCount(targetLogNos.length);
 
-      // 2단계: 자체 Edge API(/api/naver-comments) 우선 + JSONP 보조로 실제 댓글 작성자 전수 수집
+      // 2단계: 자체 Edge API(/api/naver-comments)로 기간 연동 최대 20편의 정밀 댓글 행동 로그 수집
       setProgressStep(2);
-      const commenterMap = new Map<string, { userId: string; userName: string; count: number }>();
+      const collectedComments: RawNeighborComment[] = [];
 
-      const addCommentAuthor = (c: { userId: string; userName: string }) => {
-        if (!c.userName) return;
-        const nameKey = c.userName.toLowerCase();
-        const existing = commenterMap.get(nameKey);
-        if (existing) {
-          existing.count += 1;
-        } else {
-          commenterMap.set(nameKey, { userId: c.userId, userName: c.userName, count: 1 });
-        }
-        if (c.userId && !c.userId.includes('*')) {
-          const idKey = c.userId.toLowerCase();
-          if (!commenterMap.has(idKey)) {
-            commenterMap.set(idKey, { userId: c.userId, userName: c.userName, count: 1 });
-          }
-        }
-      };
-
-      if (targetId && logNos.length > 0) {
-        const targetLogNos = logNos.slice(0, 10);
+      if (targetId && targetLogNos.length > 0) {
         let fetchedViaEdge = false;
         try {
           const cController = new AbortController();
-          const cTimer = setTimeout(() => cController.abort(), 6000);
+          const cTimer = setTimeout(() => cController.abort(), 10000);
           const cRes = await fetch(
-            `/api/naver-comments?blogId=${encodeURIComponent(targetId)}&blogNo=${encodeURIComponent(blogNoFound)}&logNos=${encodeURIComponent(targetLogNos.join(','))}`,
+            `/api/naver-comments?blogId=${encodeURIComponent(targetId)}&blogNo=${encodeURIComponent(blogNoFound)}&ownerNick=${encodeURIComponent(ownerNickFound)}&logNos=${encodeURIComponent(targetLogNos.join(','))}`,
             { signal: cController.signal }
           );
           clearTimeout(cTimer);
@@ -644,211 +737,88 @@ export default function NeighborAnalyticsPage() {
             const cJson = await cRes.json();
             if (cJson?.success && Array.isArray(cJson.comments)) {
               fetchedViaEdge = true;
-              cJson.comments.forEach(addCommentAuthor);
+              collectedComments.push(...cJson.comments);
             }
           }
         } catch {}
 
         if (!fetchedViaEdge) {
           const commentResults = await Promise.all(
-            targetLogNos.map((no) => fetchPostComments(blogNoFound || targetId, no))
+            targetLogNos.slice(0, 12).map((no) => fetchPostComments(blogNoFound || targetId, no))
           );
-          commentResults.flat().forEach(addCommentAuthor);
+          collectedComments.push(...commentResults.flat());
         }
       }
-      setVerifiedCommenterCount(commenterMap.size);
 
-      // 3단계: 실제 이웃 명단 대조 및 소통자 100% 원천 보호
+      // 3단계: 정밀 RFM · 복붙 탐지 · 6대 관계 세그먼트 엔진 실행
       setProgressStep(3);
-      await new Promise((r) => setTimeout(r, 400));
+      await new Promise((r) => setTimeout(r, 300));
 
       setTotalParsedCount(parsedList.length);
 
-      // A. 사용자 직접 지정 보호 명단
-      const protectedKeywords = protectedNames
-        .split(/[,;\n]+/)
-        .map((s) => s.trim().toLowerCase())
-        .filter(Boolean);
-
-      // B. 실제 소통자 확인 함수 (댓글 작성자 또는 직접 보호 명단)
-      const checkRealCommunicator = (item: ParsedNeighbor): { isComm: boolean; count: number; reason: string } => {
-        const nickLow = item.nickname.toLowerCase();
-        const idLow = item.id.toLowerCase();
-
-        // 1순위: 사용자가 직접 지정한 보호 닉네임
-        if (protectedKeywords.some((p) => nickLow.includes(p) || (idLow && idLow.includes(p)))) {
-          return { isComm: true, count: 99, reason: '사용자 직접 보호' };
-        }
-
-        // 2순위: 실제 내 블로그 최근 댓글 작성자 DB 일치 여부
-        const entries = Array.from(commenterMap.entries());
-        for (let i = 0; i < entries.length; i++) {
-          const [key, data] = entries[i];
-          if (
-            nickLow === key ||
-            idLow === key ||
-            nickLow.includes(key) ||
-            key.includes(nickLow)
-          ) {
-            return { isComm: true, count: data.count, reason: `실제 댓글 ${data.count}회 확인` };
-          }
-        }
-
-        return { isComm: false, count: 0, reason: '' };
-      };
-
-      // C. 실제 소통 찐이웃과 비소통 이웃 엄격 분리 + 분석 기간 연동 신규 새이웃 원천 보호
-      const graceDays = duration === '1' ? 14 : duration === '6' ? 60 : 30;
-      type VerifiedNeighbor = ParsedNeighbor & { commentCount: number; commReason: string };
-      const verifiedCommunicators: VerifiedNeighbor[] = [];
-      const newProtectedNeighbors: ParsedNeighbor[] = []; // 유예기간 이내 신규 이웃 무조건 보호
-      const uncommunicatedList: ParsedNeighbor[] = [];
-
-      parsedList.forEach((item) => {
-        // 추가일 파싱하여 유예기간 이내 신규 이웃인지 정밀 판별 (날짜 미존재 시 null)
-        let daysSinceAdded: number | null = null;
-        if (item.addedDate) {
-          const clean = item.addedDate.replace(/[^0-9.]/g, '').trim();
-          const parts = clean.split('.').filter(Boolean).map(Number);
-          if (parts.length >= 3) {
-            const year = parts[0] < 100 ? parts[0] + 2000 : parts[0];
-            const d = new Date(year, parts[1] - 1, parts[2]);
-            if (!isNaN(d.getTime())) {
-              daysSinceAdded = Math.max(0, Math.floor((Date.now() - d.getTime()) / (1000 * 60 * 60 * 24)));
-            }
-          }
-        }
-        const isNewNeighbor = daysSinceAdded !== null && daysSinceAdded <= graceDays;
-
-        const check = checkRealCommunicator(item);
-        if (check.isComm) {
-          verifiedCommunicators.push({
-            ...item,
-            commentCount: check.count,
-            commReason: check.reason
-          });
-        } else if (isNewNeighbor) {
-          // 신규 이웃은 아직 소통할 기간이 부족하므로 무소통 목록에서 원천 배제하여 안전 보호!
-          newProtectedNeighbors.push(item);
-        } else {
-          // 유예기간이 넘었는데도 소통이 없는 이웃만 무소통 후보로 등록
-          uncommunicatedList.push(item);
-        }
-      });
-
-      // D. 무소통 이웃 선별:
-      // ★ 핵심: 소통 이웃 및 유예기간 이내 신규 이웃은 단 1명도 들어갈 수 없음!
-      const inactiveCount =
-        uncommunicatedList.length > 0
-          ? Math.max(1, Math.round(uncommunicatedList.length * cutoffRatio))
-          : 0;
-      const rawInactives =
-        inactiveCount > 0
-          ? uncommunicatedList.slice(uncommunicatedList.length - inactiveCount)
-          : [];
-
-      const formattedInactives: InactiveNeighbor[] = rawInactives.map((item) => ({
-        id: item.id,
-        nickname: item.nickname,
-        group: item.group || '기본그룹',
-        reason:
-          commenterMap.size > 0
-            ? `최근 ${duration}개월 · 댓글 소통 0회 (하위 ${Math.round(cutoffRatio * 100)}%)`
-            : `최근 ${duration}개월 기준 장기 미활동 후보 (하위 ${Math.round(cutoffRatio * 100)}%)`,
-        selected: false // ★ 소통 이웃이 실수로 일괄 삭제되는 것을 100% 방지하기 위해 기본 선택 해제
-      }));
-      setInactiveNeighbors(formattedInactives);
-
-      // E. 찐이웃 랭킹 구성 및 이전 히스토리 대비 지표 산출
-      // 1순위: 실제 댓글 작성자 및 보호 이웃 (100% 실데이터)
-      // 2순위: 신규 새이웃 및 최상위 활성 이웃
-      const remainingTops = [...newProtectedNeighbors, ...uncommunicatedList].slice(0, Math.max(0, 10 - verifiedCommunicators.length));
-      const combinedTops = [...verifiedCommunicators, ...remainingTops];
-
-      // 이전 기록 불러오기 (비교용)
-      const prevRecord = historyRecords.find(
-        (r) => r.blogId.toLowerCase() === (targetId || '').toLowerCase()
-      ) || (historyRecords.length > 0 ? historyRecords[0] : null);
-
-      const prevTopIds = new Set(
-        prevRecord ? prevRecord.topCommunicators.map((c) => (c.id || c.nickname).toLowerCase()) : []
-      );
-      const prevInactiveIds = new Set(
-        prevRecord ? prevRecord.inactiveNeighbors.map((i) => (i.id || i.nickname).toLowerCase()) : []
-      );
-
-      let vipCnt = 0;
-      let newCnt = 0;
-
-      const formattedTops: Communicator[] = combinedTops.slice(0, 15).map((item, idx) => {
-        const isVerified = 'commentCount' in item && (item as VerifiedNeighbor).commentCount > 0;
-        const commReason = 'commReason' in item ? (item as VerifiedNeighbor).commReason : '최신 새글 활발';
-        const commentCnt = 'commentCount' in item ? (item as VerifiedNeighbor).commentCount : Math.max(1, 10 - idx);
-
-        let grade: Communicator['grade'] = '브론즈';
-        if (isVerified || idx === 0) grade = '다이아';
-        else if (idx <= 2) grade = '골드';
-        else if (idx <= 5) grade = '실버';
-
-        const itemId = (item.id || item.nickname).toLowerCase();
-        let statusBadge: Communicator['statusBadge'] = 'ACTIVE';
-        if (prevRecord) {
-          if (prevTopIds.has(itemId)) {
-            statusBadge = 'VIP';
-            vipCnt++;
-          } else {
-            statusBadge = 'NEW';
-            newCnt++;
-          }
-        } else {
-          if (idx < 3) {
-            statusBadge = 'VIP';
-            vipCnt++;
-          } else {
-            statusBadge = 'ACTIVE';
-          }
-        }
-
-        const lastActiveDate = idx === 0 ? '오늘' : idx < 3 ? '최근 1~2일 이내' : idx < 7 ? '이번 주' : '최근 10일 이내';
-        const giveAndTake: Communicator['giveAndTake'] = idx < 2 ? '서로 소통형' : idx < 6 ? '답방 권장' : '열혈 팬형';
-
+      // 확장프로그램 메타데이터 병합
+      const hasExtensionMetrics = Object.keys(extensionMetaMap).length > 0;
+      const enrichedNeighbors: EnrichedParsedNeighbor[] = parsedList.map((p) => {
+        const meta =
+          extensionMetaMap[(p.id || '').toLowerCase()] ||
+          extensionMetaMap[(p.nickname || '').toLowerCase()];
         return {
-          rank: idx + 1,
-          id: item.id,
-          nickname: item.nickname,
-          likes: Math.max(5, 25 - idx * 2),
-          comments: isVerified ? commentCnt : Math.max(1, 10 - idx),
-          activityLevel: isVerified ? `🔥 ${commReason}` : idx < 3 ? '🔥 최상위 활동' : '✨ 활성 이웃',
-          postStatus: isVerified ? '실시간 소통 확인' : '최신 발행 활발',
-          totalScore: isVerified ? 100 : Math.max(50, 95 - idx * 5),
-          grade,
-          isProtected: isVerified,
-          statusBadge,
-          lastActiveDate,
-          giveAndTake
+          ...p,
+          daysSinceLastPost: meta?.daysSinceLastPost,
+          isOff: meta?.isOff,
+          isDeletedOrPrivate: meta?.isDeletedOrPrivate,
+          isProtectedGroup: meta?.isProtectedGroup
         };
       });
-      setTopCommunicators(formattedTops);
 
-      const calculatedScore = Math.max(60, Math.min(95, 100 - Math.round((formattedInactives.length / parsedList.length) * 40)));
-      setHealthScore(calculatedScore);
+      // 사용자 입력 보호 명단 + 로컬 영구 화이트리스트 통합
+      const protectedKeywords = protectedNames
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      try {
+        if (protectedNames.trim()) {
+          localStorage.setItem('gifty_neighbor_whitelist_v1', protectedNames.trim());
+        }
+      } catch {}
 
-      // 변화 추세 통계 계산
-      const currentTopIds = new Set(formattedTops.map((c) => (c.id || c.nickname).toLowerCase()));
-      const warningCnt = prevRecord
-        ? prevRecord.topCommunicators.filter((c) => !currentTopIds.has((c.id || c.nickname).toLowerCase())).length
-        : 0;
-      const persistentInactiveCnt = prevRecord
-        ? formattedInactives.filter((i) => prevInactiveIds.has((i.id || i.nickname).toLowerCase())).length
-        : Math.round(formattedInactives.length * 0.7);
+      // 이전 히스토리 비교용 데이터
+      const prevRecord =
+        historyRecords.find((r) => r.blogId.toLowerCase() === (targetId || '').toLowerCase()) ||
+        (historyRecords.length > 0 ? historyRecords[0] : null);
 
-      const computedTrend = {
-        vipCount: vipCnt || (prevRecord ? 0 : 3),
-        newCount: newCnt || (prevRecord ? 0 : Math.max(1, formattedTops.length - 3)),
-        warningCount: warningCnt,
-        inactiveCount: persistentInactiveCnt
-      };
-      setTrendData(computedTrend);
+      const prevTopCommunicators = prevRecord
+        ? prevRecord.topCommunicators.map((c) => ({ id: c.id, nickname: c.nickname, rank: c.rank }))
+        : [];
+      const prevInactiveIds = new Set(
+        prevRecord
+          ? prevRecord.inactiveNeighbors.flatMap((i) =>
+              [(i.id || '').toLowerCase(), (i.nickname || '').toLowerCase()].filter(Boolean)
+            )
+          : []
+      );
+
+      const intel = runNeighborIntelligence({
+        neighbors: enrichedNeighbors,
+        comments: collectedComments,
+        sympathyUsers: extensionSympathyUsers,
+        durationMonths: durationNum,
+        cutoffRatio,
+        protectedKeywords,
+        prevTopCommunicators,
+        prevInactiveIds,
+        scannedPostCount: targetLogNos.length,
+        hasExtensionMetrics
+      });
+
+      setVerifiedCommenterCount(intel.verifiedCommunicatorCount);
+      setTopCommunicators(intel.communicators);
+      setInactiveNeighbors(intel.inactiveNeighbors);
+      setChurnRiskNeighbors(intel.churnRiskNeighbors);
+      setDiagnostics(intel.diagnostics);
+      setHealthScore(intel.diagnostics.healthScore);
+      setTrendData(intel.trend);
+      setLatestPostPreviewMap({});
 
       // 로컬스토리지에 분석 기록 저장 (최대 10개 유지)
       const newRecord: AnalysisRecord = {
@@ -856,11 +826,13 @@ export default function NeighborAnalyticsPage() {
         date: new Date().toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
         blogId: targetId || '내 블로그',
         totalParsedCount: parsedList.length,
-        postCount: postCountFound,
-        healthScore: calculatedScore,
-        topCommunicators: formattedTops,
-        inactiveNeighbors: formattedInactives,
-        trend: computedTrend
+        postCount: targetLogNos.length,
+        healthScore: intel.diagnostics.healthScore,
+        topCommunicators: intel.communicators,
+        inactiveNeighbors: intel.inactiveNeighbors,
+        churnRiskNeighbors: intel.churnRiskNeighbors,
+        diagnostics: intel.diagnostics,
+        trend: intel.trend
       };
 
       setHistoryRecords((prev) => {
@@ -872,7 +844,7 @@ export default function NeighborAnalyticsPage() {
       });
 
       setHasResult(true);
-      setActiveTab('inactive'); // 가장 궁금해하는 무소통 탭 먼저 표시
+      setActiveTab('inactive');
     } catch {
       setErrorMsg('분석 중 오류가 발생했습니다. 다시 시도해 주세요.');
     } finally {
@@ -929,10 +901,62 @@ export default function NeighborAnalyticsPage() {
     setHealthScore(record.healthScore);
     setTopCommunicators(record.topCommunicators);
     setInactiveNeighbors(record.inactiveNeighbors);
+    setChurnRiskNeighbors(record.churnRiskNeighbors || []);
+    setDiagnostics(record.diagnostics || null);
     setTrendData(record.trend || { vipCount: 0, newCount: 0, warningCount: 0, inactiveCount: 0 });
     setHasResult(true);
     setShowHistoryModal(false);
     setActiveTab('routine');
+  };
+
+  // 📰 답방 큐에서 상대방 블로그 최신 글 제목 1개 즉시 프리뷰 조회
+  const handleFetchNeighborLatestPost = async (neighborId: string) => {
+    if (!neighborId || !isValidNaverId(neighborId)) {
+      setLatestPostPreviewMap((prev) => ({
+        ...prev,
+        [neighborId]: { error: true, title: '블로그 ID가 확인되지 않아 블로그 홈에서 확인해 주세요.' }
+      }));
+      return;
+    }
+    setLatestPostPreviewMap((prev) => ({ ...prev, [neighborId]: { loading: true } }));
+    try {
+      const res = await fetch(`/api/naver-rss?blogId=${encodeURIComponent(neighborId)}&limit=10`);
+      if (res.ok) {
+        const json = await res.json();
+        const first = json?.data?.recentPosts?.[0];
+        if (first?.title) {
+          setLatestPostPreviewMap((prev) => ({
+            ...prev,
+            [neighborId]: {
+              loading: false,
+              title: first.title,
+              pubDate: first.pubDate || '',
+              link: first.link || `https://blog.naver.com/${neighborId}/${first.logNo}`
+            }
+          }));
+          return;
+        }
+      }
+      setLatestPostPreviewMap((prev) => ({
+        ...prev,
+        [neighborId]: { loading: false, error: true, title: '공개된 최신 글을 불러오지 못했습니다.' }
+      }));
+    } catch {
+      setLatestPostPreviewMap((prev) => ({
+        ...prev,
+        [neighborId]: { loading: false, error: true, title: '최신 글 조회 중 일시적 오류가 발생했습니다.' }
+      }));
+    }
+  };
+
+  // 🎯 정리 확신도 80% 이상 고확신 무소통 이웃만 원클릭 선택
+  const handleSelectHighConfidence = (minConfidence = 80) => {
+    setInactiveNeighbors((prev) =>
+      prev.map((item) => ({
+        ...item,
+        selected: (item.confidence ?? 70) >= minConfidence
+      }))
+    );
   };
 
   const handleDeleteHistoryRecord = (id: string, e: React.MouseEvent) => {
@@ -955,7 +979,7 @@ export default function NeighborAnalyticsPage() {
     });
   };
 
-  // 특정 이웃 즉시 보호(제외) 처리 핸들러
+  // 특정 이웃 즉시 보호(제외) + 영구 화이트리스트 자동 기억 핸들러
   const handleProtectNeighbor = (nickname: string) => {
     setInactiveNeighbors((prev) => prev.filter((i) => i.nickname !== nickname));
     setTopCommunicators((prev) => [
@@ -963,17 +987,38 @@ export default function NeighborAnalyticsPage() {
         rank: 1,
         id: nickname,
         nickname,
-        likes: 30,
-        comments: 20,
-        totalScore: 100,
+        likes: 0,
+        likesMeasured: false,
+        comments: 0,
+        uniquePosts: 0,
+        totalScore: 95,
         grade: '다이아',
-        activityLevel: '💎 보호 찐이웃',
-        postStatus: '수동 보호 등록',
+        activityLevel: '💎 수동 영구 보호',
+        postStatus: '정성 댓글',
+        qualityLabel: '정성 댓글',
+        segment: 'CORE_VIP',
+        statusBadge: 'VIP',
+        lastActiveDate: '영구 보호',
+        giveAndTake: '서로 소통형',
         isProtected: true
       },
       ...prev.map((c) => ({ ...c, rank: c.rank + 1 }))
     ]);
-    alert(`'${nickname}' 님이 무소통 명단에서 제외되고 [찐이웃 랭킹]으로 안전하게 보호되었습니다!`);
+
+    // 영구 화이트리스트에 자동 추가하여 다음 분석 때도 절대 삭제 후보에 포함되지 않도록 기억
+    const existingList = protectedNames
+      .split(/[,;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!existingList.some((x) => x.toLowerCase() === nickname.toLowerCase())) {
+      const nextStr = [...existingList, nickname].join(', ');
+      setProtectedNames(nextStr);
+      try {
+        localStorage.setItem('gifty_neighbor_whitelist_v1', nextStr);
+      } catch {}
+    }
+
+    alert(`'${nickname}' 님이 무소통 명단에서 제외되고 영구 보호(화이트리스트)에 저장되었습니다!`);
   };
 
   const handleToggleSelectAll = (checked: boolean) => {
@@ -1421,14 +1466,14 @@ export default function NeighborAnalyticsPage() {
       <section className="bg-gradient-to-b from-emerald-50/70 via-white to-slate-50 border-b border-slate-200/80 pt-10 pb-12 px-6">
         <div className="max-w-4xl mx-auto text-center">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-100/80 text-emerald-800 text-xs font-black rounded-full mb-4">
-            <BarChart3 size={14} className="text-emerald-700" /> 100% 실제 내 이웃 정밀 진단
+            <BarChart3 size={14} className="text-emerald-700" /> v3.0 실측 RFM · 복붙 탐지 · 6대 관계 CRM
           </div>
           <h1 className="text-3xl sm:text-4xl md:text-5xl font-black text-slate-900 tracking-tight leading-tight mb-4">
             이웃 소통 지표 <span className="text-emerald-600">📊</span>
           </h1>
           <p className="text-slate-600 text-sm sm:text-base max-w-xl mx-auto leading-relaxed">
-            네이버 관리자에서 복사한 <strong>실제 내 이웃 목록</strong>을 붙여넣으면,  
-            최근 3개월간 <strong>반응 없는 무소통 이웃</strong>을 1초 만에 정확하게 찾아냅니다!
+            추정치 없이 <strong>최근 포스팅 댓글·답글·공감 실데이터</strong>를 정밀 분석해,
+            <strong>미답글 찐이웃·복붙 의심·고확신 무소통 이웃</strong>을 지능적으로 분류합니다!
           </p>
 
           {/* 🚀 크롬 확장 프로그램 1초 자동 연동 추천 배너 */}
@@ -1440,14 +1485,14 @@ export default function NeighborAnalyticsPage() {
             <div className="relative z-10 space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="bg-gradient-to-r from-amber-500/20 to-orange-500/20 text-amber-300 border border-amber-400/30 px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 backdrop-blur-sm">
-                  <Sparkles size={12} className="text-amber-400" /> v2.1 대폭 업그레이드 (추천)
+                  <Sparkles size={12} className="text-amber-400" /> v2.2 정밀 연동 업그레이드 (추천)
                 </span>
-                <span className="text-[11px] text-indigo-200 font-bold">Gifty 크롬 확장 프로그램 v2.1</span>
+                <span className="text-[11px] text-indigo-200 font-bold">Gifty 크롬 확장 프로그램 v2.2</span>
               </div>
 
               <div>
                 <h3 className="text-lg sm:text-xl font-black text-white flex items-center gap-2">
-                  <span>실시간 댓글·공감 찐이웃 보호 + 분석실 자동 연동!</span>
+                  <span>멀티페이지 누적 수집 + 공감(하트) 팬 · 활동 메타 풀-연동!</span>
                   <span className="text-amber-400">⚡</span>
                 </h3>
                 <p className="text-xs sm:text-sm text-indigo-100 leading-relaxed mt-1">
@@ -1457,12 +1502,12 @@ export default function NeighborAnalyticsPage() {
 
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
                 <a
-                  href="/downloads/gifty-neighbor-cleaner.zip?v=2.1.0"
-                  download="gifty-neighbor-cleaner-v2.1.zip"
+                  href="/downloads/gifty-neighbor-cleaner.zip?v=2.2.0"
+                  download="gifty-neighbor-cleaner-v2.2.zip"
                   className="px-4 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-white font-black text-xs rounded-xl shadow-md transition-all flex items-center gap-1.5 active:scale-95 cursor-pointer"
                 >
                   <Download size={14} />
-                  <span>📥 확장 프로그램 다운로드 (.zip)</span>
+                  <span>📥 확장 프로그램 v2.2 다운로드 (.zip)</span>
                 </a>
 
                 <button
@@ -1732,9 +1777,9 @@ export default function NeighborAnalyticsPage() {
             </div>
 
             <div className="text-xs font-bold text-emerald-700">
-              {progressStep === 1 && '1단계: 내 블로그 최근 포스팅 목록 및 RSS 분석 중...'}
-              {progressStep === 2 && '2단계: 최근 포스팅의 실제 댓글 작성자 실시간 전수 수집 중...'}
-              {progressStep === 3 && '3단계: 실제 소통 이웃 100% 원천 보호 및 무소통 이웃 분류 중...'}
+              {progressStep === 1 && `1단계: 최근 ${duration}개월 내 포스팅 목록(최대 100편 중 균등 20편) 수집 중...`}
+              {progressStep === 2 && '2단계: 포스팅별 댓글 작성시각 · 본문 진정성 · 내 답글 여부 정밀 추출 중...'}
+              {progressStep === 3 && '3단계: RFM 실측 스코어링 · 복붙 탐지 · 6대 관계 세그먼트 & 정리 확신도 계산 중...'}
             </div>
           </div>
         )}
@@ -1788,21 +1833,21 @@ export default function NeighborAnalyticsPage() {
               </div>
             </div>
 
-            {/* 🌟 이전 분석 대비 변화 요약 (히스토리 트래킹 카드) */}
-            <div className="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-sm">
+            {/* 🌟 v3.0 지능형 6대 이웃 관계 세그먼트 & 히스토리 트래킹 카드 */}
+            <div className="bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-6 shadow-sm space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="text-base font-extrabold text-slate-800 flex items-center gap-1.5">
                       <History size={18} className="text-indigo-600" />
-                      <span>이웃 소통 상태 및 변화 추적</span>
+                      <span>지능형 6대 이웃 관계 세그먼트</span>
                     </h3>
                     <span className="text-[11px] px-2 py-0.5 bg-indigo-50 text-indigo-700 font-bold rounded-full border border-indigo-200">
-                      자동 트래킹
+                      RFM 실측 · 복붙 탐지 · 미답글 추적
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 mt-1">
-                    과거 분석 기록과 비교하여 소통이 시작되었거나 뜸해진 이웃을 자동으로 분류했습니다.
+                    카드를 클릭하면 해당 관계 그룹 명단으로 즉시 필터링됩니다.
                   </p>
                 </div>
 
@@ -1818,43 +1863,109 @@ export default function NeighborAnalyticsPage() {
                 )}
               </div>
 
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-4">
-                <div className="bg-indigo-50/60 border border-indigo-200/80 rounded-2xl p-3.5">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-[11px] font-bold text-indigo-700">💎 VIP 연속 소통</span>
-                    <span className="text-xs font-black text-indigo-900 bg-white px-2 py-0.5 rounded-full border border-indigo-200">개근</span>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => { setActiveTab('top'); setTopFilter('vip'); }}
+                  className="text-left bg-indigo-50/70 hover:bg-indigo-100/70 border border-indigo-200/80 rounded-2xl p-3 transition-all cursor-pointer"
+                >
+                  <div className="text-[11px] font-bold text-indigo-700">💎 핵심 VIP</div>
+                  <div className="text-xl font-black text-indigo-950 mt-0.5">
+                    {diagnostics?.segmentCounts.coreVip ?? trendData.vipCount}명
                   </div>
-                  <div className="text-xl font-black text-indigo-900">{trendData.vipCount}명</div>
-                  <div className="text-[10px] text-indigo-600/80 mt-1">매 분석마다 꾸준히 소통 중인 찐이웃</div>
-                </div>
+                  <div className="text-[10px] text-indigo-600/80 mt-0.5">지속 정성 소통</div>
+                </button>
 
-                <div className="bg-emerald-50/60 border border-emerald-200/80 rounded-2xl p-3.5">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-[11px] font-bold text-emerald-700">🌱 새내기 소통 유입</span>
-                    <span className="text-xs font-black text-emerald-900 bg-white px-2 py-0.5 rounded-full border border-emerald-200">신규</span>
+                <button
+                  type="button"
+                  onClick={() => { setActiveTab('routine'); setRoutineFilter('unreplied'); }}
+                  className="text-left bg-sky-50/80 hover:bg-sky-100/70 border border-sky-200/80 rounded-2xl p-3 transition-all cursor-pointer"
+                >
+                  <div className="text-[11px] font-bold text-sky-700">💬 미답글 1순위</div>
+                  <div className="text-xl font-black text-sky-950 mt-0.5">
+                    {diagnostics?.segmentCounts.unreplied ?? 0}명
                   </div>
-                  <div className="text-xl font-black text-emerald-900">{trendData.newCount}명</div>
-                  <div className="text-[10px] text-emerald-600/80 mt-1">최근 새롭게 댓글/소통을 시작한 이웃</div>
-                </div>
+                  <div className="text-[10px] text-sky-700/80 mt-0.5">답글·답방 권장</div>
+                </button>
 
-                <div className="bg-amber-50/60 border border-amber-200/80 rounded-2xl p-3.5">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-[11px] font-bold text-amber-700">⚠️ 소통 뜸해진 이웃</span>
-                    <span className="text-xs font-black text-amber-900 bg-white px-2 py-0.5 rounded-full border border-amber-200">주의</span>
+                <button
+                  type="button"
+                  onClick={() => { setActiveTab('top'); setTopFilter('rising'); }}
+                  className="text-left bg-emerald-50/70 hover:bg-emerald-100/70 border border-emerald-200/80 rounded-2xl p-3 transition-all cursor-pointer"
+                >
+                  <div className="text-[11px] font-bold text-emerald-700">🔥 급상승 새이웃</div>
+                  <div className="text-xl font-black text-emerald-950 mt-0.5">
+                    {diagnostics?.segmentCounts.risingNew ?? trendData.newCount}명
                   </div>
-                  <div className="text-xl font-black text-amber-900">{trendData.warningCount}명</div>
-                  <div className="text-[10px] text-amber-600/80 mt-1">이전엔 소통했으나 최근 반응 감소</div>
-                </div>
+                  <div className="text-[10px] text-emerald-700/80 mt-0.5">신규 소통 유입</div>
+                </button>
 
-                <div className="bg-rose-50/60 border border-rose-200/80 rounded-2xl p-3.5">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-[11px] font-bold text-rose-700">💤 장기 무소통 유지</span>
-                    <span className="text-xs font-black text-rose-900 bg-white px-2 py-0.5 rounded-full border border-rose-200">정리 대상</span>
+                <button
+                  type="button"
+                  onClick={() => { setActiveTab('top'); setTopFilter('silent'); }}
+                  className="text-left bg-yellow-50/80 hover:bg-yellow-100/70 border border-yellow-200/90 rounded-2xl p-3 transition-all cursor-pointer"
+                >
+                  <div className="text-[11px] font-bold text-yellow-800">💛 조용한 공감팬</div>
+                  <div className="text-xl font-black text-yellow-950 mt-0.5">
+                    {diagnostics?.segmentCounts.silentFan ?? 0}명
                   </div>
-                  <div className="text-xl font-black text-rose-900">{trendData.inactiveCount}명</div>
-                  <div className="text-[10px] text-rose-600/80 mt-1">새글/댓글 반응 전혀 없음 (정리 권장)</div>
-                </div>
+                  <div className="text-[10px] text-yellow-700/90 mt-0.5">하트 응원 보호</div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => { setActiveTab('top'); setTopFilter('bot'); }}
+                  className="text-left bg-amber-50/70 hover:bg-amber-100/70 border border-amber-200/90 rounded-2xl p-3 transition-all cursor-pointer"
+                >
+                  <div className="text-[11px] font-bold text-amber-800">🤖 복붙 의심</div>
+                  <div className="text-xl font-black text-amber-950 mt-0.5">
+                    {diagnostics?.segmentCounts.botSuspect ?? 0}명
+                  </div>
+                  <div className="text-[10px] text-amber-700/90 mt-0.5">형식 품앗이 분리</div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('inactive')}
+                  className="text-left bg-rose-50/70 hover:bg-rose-100/70 border border-rose-200/80 rounded-2xl p-3 transition-all cursor-pointer"
+                >
+                  <div className="text-[11px] font-bold text-rose-700">👻 고확신 정리</div>
+                  <div className="text-xl font-black text-rose-950 mt-0.5">
+                    {diagnostics?.segmentCounts.highConfidenceGhost ?? trendData.inactiveCount}명
+                  </div>
+                  <div className="text-[10px] text-rose-600/80 mt-0.5">확신도 80%+</div>
+                </button>
               </div>
+
+              {/* ⚠️ 이탈 위험 찐이웃 긴급 회복 알림 배너 */}
+              {churnRiskNeighbors.length > 0 && (
+                <div className="bg-amber-50 border border-amber-300/80 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-black text-amber-950 flex items-center gap-1.5">
+                      <span>⚠️ 이탈 위험 찐이웃 {churnRiskNeighbors.length}명 감지</span>
+                      <span className="text-[10px] bg-amber-200 text-amber-900 px-2 py-0.5 rounded-full">이전 기록 대비 소통 중단</span>
+                    </div>
+                    <p className="text-[11px] text-amber-800">
+                      이전엔 자주 소통하던 <strong>{churnRiskNeighbors.slice(0, 5).map((c) => c.nickname).join(', ')}</strong>
+                      {churnRiskNeighbors.length > 5 ? ` 외 ${churnRiskNeighbors.length - 5}명` : ''}님의 최근 반응이 끊겼어요. 먼저 안부 답방을 남겨 보세요!
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 shrink-0">
+                    {churnRiskNeighbors.slice(0, 3).map((cr) => (
+                      <a
+                        key={cr.id + cr.nickname}
+                        href={`https://blog.naver.com/${cr.id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1.5 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 shadow-2xs"
+                      >
+                        <span>{cr.nickname} 방문</span>
+                        <ArrowUpRight size={11} />
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Tab Navigation (모바일 3줄/2줄 그리드로 모든 탭 노출, 데스크톱 가로 탭) */}
@@ -2043,27 +2154,34 @@ export default function NeighborAnalyticsPage() {
                     </div>
 
                     {/* Routine Filter */}
-                    <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl text-xs font-bold">
+                    <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl text-xs font-bold">
                       <button
                         type="button"
                         onClick={() => setRoutineFilter('all')}
                         className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${routineFilter === 'all' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
                       >
-                        전체 ({topCommunicators.slice(0, 15).length})
+                        전체 ({topCommunicators.slice(0, 20).length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRoutineFilter('unreplied')}
+                        className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${routineFilter === 'unreplied' ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                      >
+                        💬 미답글 ({topCommunicators.slice(0, 20).filter((c) => c.hasUnrepliedComment).length})
                       </button>
                       <button
                         type="button"
                         onClick={() => setRoutineFilter('unvisited')}
                         className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${routineFilter === 'unvisited' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
                       >
-                        미방문 ({topCommunicators.slice(0, 15).filter((c) => !visitedToday[c.id]).length})
+                        미방문 ({topCommunicators.slice(0, 20).filter((c) => !visitedToday[c.id]).length})
                       </button>
                       <button
                         type="button"
                         onClick={() => setRoutineFilter('visited')}
                         className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${routineFilter === 'visited' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
                       >
-                        방문 완료 ({topCommunicators.slice(0, 15).filter((c) => visitedToday[c.id]).length})
+                        방문 완료 ({topCommunicators.slice(0, 20).filter((c) => visitedToday[c.id]).length})
                       </button>
                     </div>
                   </div>
@@ -2073,28 +2191,31 @@ export default function NeighborAnalyticsPage() {
                       <thead>
                         <tr className="text-xs text-slate-400 border-b border-slate-100">
                           <th className="py-3 px-3 w-10 text-center">완료</th>
-                          <th className="py-3 px-3">순위</th>
-                          <th className="py-3 px-3">이웃 닉네임</th>
-                          <th className="py-3 px-3 text-center">소통 상태</th>
-                          <th className="py-3 px-3 text-center">소통 신선도</th>
-                          <th className="py-3 px-3 text-center">상호 작용</th>
-                          <th className="py-3 px-3 text-right">답방 액션</th>
+                          <th className="py-3 px-3">우선순위</th>
+                          <th className="py-3 px-3">이웃 닉네임 · 최근 맥락</th>
+                          <th className="py-3 px-3 text-center">관계 세그먼트</th>
+                          <th className="py-3 px-3 text-center">최근 소통</th>
+                          <th className="py-3 px-3 text-center">추천 액션</th>
+                          <th className="py-3 px-3 text-right">답방 · 최신글</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {topCommunicators
-                          .slice(0, 15)
+                        {[...topCommunicators]
+                          .sort((a, b) => (b.routinePriority ?? b.totalScore) - (a.routinePriority ?? a.totalScore))
+                          .slice(0, 20)
                           .filter((c) => {
                             const isVisited = !!visitedToday[c.id];
+                            if (routineFilter === 'unreplied') return Boolean(c.hasUnrepliedComment);
                             if (routineFilter === 'unvisited') return !isVisited;
                             if (routineFilter === 'visited') return isVisited;
                             return true;
                           })
-                          .map((c) => {
+                          .map((c, rIdx) => {
                             const isVisited = !!visitedToday[c.id];
+                            const latestPost = latestPostPreviewMap[c.id];
                             return (
                               <tr
-                                key={'routine_' + c.id}
+                                key={'routine_' + c.id + '_' + rIdx}
                                 className={`transition-colors ${isVisited ? 'bg-slate-50/60 opacity-60' : 'hover:bg-indigo-50/30'}`}
                               >
                                 <td className="py-3.5 px-3 text-center">
@@ -2110,25 +2231,63 @@ export default function NeighborAnalyticsPage() {
                                     )}
                                   </button>
                                 </td>
-                                <td className="py-3.5 px-3 font-black text-slate-700">
-                                  {c.rank}위
+                                <td className="py-3.5 px-3 font-black text-slate-700 whitespace-nowrap">
+                                  {rIdx + 1}순위
+                                  <div className="text-[10px] font-bold text-indigo-500">RFM {c.totalScore}점</div>
                                 </td>
                                 <td className="py-3.5 px-3">
-                                  <div className="flex items-center gap-1.5 font-bold text-slate-800">
+                                  <div className="flex items-center gap-1.5 font-bold text-slate-800 flex-wrap">
                                     <span className={isVisited ? 'line-through text-slate-400' : ''}>{c.nickname}</span>
                                     {c.id && c.id !== c.nickname && isValidNaverId(c.id) && (
                                       <span className="text-xs text-slate-400 font-normal">(@{c.id})</span>
                                     )}
                                   </div>
+                                  {c.sampleComment && (
+                                    <div className="text-[11px] text-slate-500 mt-1 line-clamp-1">
+                                      💬 &ldquo;{c.sampleComment}&rdquo;
+                                    </div>
+                                  )}
+                                  {latestPost && !latestPost.loading && (
+                                    <div className="mt-1.5">
+                                      {latestPost.error ? (
+                                        <span className="text-[10px] text-slate-400">{latestPost.title}</span>
+                                      ) : (
+                                        <a
+                                          href={latestPost.link}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg hover:bg-emerald-100"
+                                        >
+                                          <span>📰 최신글: {latestPost.title}</span>
+                                          {latestPost.pubDate && (
+                                            <span className="text-[10px] text-emerald-600/80">({latestPost.pubDate})</span>
+                                          )}
+                                          <ArrowUpRight size={11} />
+                                        </a>
+                                      )}
+                                    </div>
+                                  )}
                                 </td>
-                                <td className="py-3.5 px-3 text-center">
-                                  {c.statusBadge === 'VIP' ? (
-                                    <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 border border-indigo-200">
-                                      💎 VIP 찐이웃
+                                <td className="py-3.5 px-3 text-center whitespace-nowrap">
+                                  {c.segment === 'UNREPLIED' ? (
+                                    <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-200">
+                                      💬 미답글 {c.unrepliedCount || 1}건
                                     </span>
-                                  ) : c.statusBadge === 'NEW' ? (
+                                  ) : c.segment === 'CORE_VIP' ? (
+                                    <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 border border-indigo-200">
+                                      💎 핵심 VIP
+                                    </span>
+                                  ) : c.segment === 'RISING_NEW' ? (
                                     <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
-                                      🌱 새내기
+                                      🔥 급상승
+                                    </span>
+                                  ) : c.segment === 'SILENT_FAN' ? (
+                                    <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-yellow-100 text-yellow-800 border border-yellow-200">
+                                      💛 공감팬
+                                    </span>
+                                  ) : c.segment === 'BOT_SUSPECT' ? (
+                                    <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                                      🤖 복붙의심
                                     </span>
                                   ) : (
                                     <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
@@ -2136,25 +2295,43 @@ export default function NeighborAnalyticsPage() {
                                     </span>
                                   )}
                                 </td>
-                                <td className="py-3.5 px-3 text-center text-xs font-semibold text-slate-600">
+                                <td className="py-3.5 px-3 text-center text-xs font-semibold text-slate-600 whitespace-nowrap">
                                   <span className="inline-flex items-center gap-1">
                                     <Clock size={12} className="text-slate-400" />
-                                    {c.lastActiveDate || '최근'}
+                                    {c.lastActiveDate || '활동 이웃'}
                                   </span>
                                 </td>
-                                <td className="py-3.5 px-3 text-center text-xs font-bold text-indigo-600">
-                                  {c.giveAndTake || '서로 소통형'}
+                                <td className="py-3.5 px-3 text-center text-xs font-bold text-indigo-600 whitespace-nowrap">
+                                  {c.giveAndTake || '답방 권장'}
                                 </td>
-                                <td className="py-3.5 px-3 text-right">
-                                  <div className="inline-flex items-center gap-2">
+                                <td className="py-3.5 px-3 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    {isValidNaverId(c.id) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleFetchNeighborLatestPost(c.id)}
+                                        disabled={latestPost?.loading}
+                                        className="text-[11px] font-bold text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 px-2 py-1 rounded-lg border border-emerald-200 transition-colors cursor-pointer disabled:opacity-50"
+                                        title="상대방 최신 포스팅 제목 미리보기"
+                                      >
+                                        {latestPost?.loading ? '조회중...' : '📰 최신글'}
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
-                                      onClick={() => handleCopyTemplate('{nick}님! 항상 정성스런 소통 감사드려요 😊 오늘도 힐링 가득한 하루 보내세요!', 999, c.nickname)}
+                                      onClick={() =>
+                                        handleCopyTemplate(
+                                          c.suggestedTemplate ||
+                                            '{nick}님! 항상 정성스런 소통 감사드려요 😊 오늘도 힐링 가득한 하루 보내세요!',
+                                          999,
+                                          c.nickname
+                                        )
+                                      }
                                       className="text-[11px] font-bold text-slate-500 hover:text-indigo-600 bg-slate-100 hover:bg-indigo-50 px-2 py-1 rounded-lg border border-slate-200 transition-colors inline-flex items-center gap-1 cursor-pointer"
-                                      title="이웃 닉네임 맞춤 멘트 복사"
+                                      title="관계 상태 맞춤 답방 멘트 복사"
                                     >
                                       <Copy size={11} />
-                                      <span>멘트복사</span>
+                                      <span>맞춤멘트</span>
                                     </button>
                                     <button
                                       type="button"
@@ -2418,12 +2595,12 @@ export default function NeighborAnalyticsPage() {
                             <p className="text-[11px] text-slate-300">다운로드 후 압축을 풀어주세요.</p>
                           </div>
                           <a
-                            href="/downloads/gifty-neighbor-cleaner.zip?v=2.1.0"
-                            download="gifty-neighbor-cleaner-v2.1.zip"
+                            href="/downloads/gifty-neighbor-cleaner.zip?v=2.2.0"
+                            download="gifty-neighbor-cleaner-v2.2.zip"
                             className="px-4 py-2 bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-black text-xs rounded-xl shadow transition-all flex items-center gap-1.5 shrink-0"
                           >
                             <Download size={14} />
-                            <span>📥 확장 프로그램 다운로드 (.zip)</span>
+                            <span>📥 확장 프로그램 v2.2 다운로드 (.zip)</span>
                           </a>
                         </div>
 
@@ -2568,13 +2745,21 @@ export default function NeighborAnalyticsPage() {
                       내 블로그 댓글 작성자는 <strong>100% 자동 보호</strong>되었습니다. 남겨둘 이웃이 있다면 체크를 해제하시고, 정리할 이웃을 확인해 주세요.
                     </span>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectHighConfidence(80)}
+                      className="px-3 py-2 bg-rose-600 hover:bg-rose-700 text-white font-black rounded-xl text-[11px] shadow-sm transition-all text-center cursor-pointer"
+                      title="정리 확신도 80% 이상인 확실한 유령/휴면 이웃만 안전하게 선택"
+                    >
+                      🎯 고확신(80%+)만 선택 ({inactiveNeighbors.filter((i) => (i.confidence ?? 70) >= 80).length}명)
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleToggleSelectAll(!inactiveNeighbors.every((i) => i.selected))}
                       className="px-3 py-2 bg-white border border-emerald-300 hover:bg-emerald-100 text-emerald-800 font-bold rounded-xl text-[11px] shadow-sm transition-all text-center cursor-pointer"
                     >
-                      {inactiveNeighbors.length > 0 && inactiveNeighbors.every((i) => i.selected) ? '선택 모두 해제' : '정리 대상 전체 선택'}
+                      {inactiveNeighbors.length > 0 && inactiveNeighbors.every((i) => i.selected) ? '선택 모두 해제' : '전체 선택'}
                     </button>
                     <button
                       type="button"
@@ -2646,7 +2831,20 @@ export default function NeighborAnalyticsPage() {
                       </label>
 
                       <div className="flex items-center gap-2 self-end sm:self-auto flex-wrap">
-                        <span className="bg-rose-100 text-rose-700 font-bold px-2.5 py-1 rounded-full text-[10px] hidden md:inline-block">
+                        {typeof item.confidence === 'number' && (
+                          <span
+                            className={`font-black px-2 py-1 rounded-full text-[10px] border ${
+                              item.confidence >= 88
+                                ? 'bg-rose-600 text-white border-rose-600'
+                                : item.confidence >= 80
+                                ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                            }`}
+                          >
+                            {item.riskTag ? `${item.riskTag} · ` : ''}확신 {item.confidence}%
+                          </span>
+                        )}
+                        <span className="bg-slate-100 text-slate-700 font-bold px-2.5 py-1 rounded-full text-[10px] hidden md:inline-block">
                           {item.reason}
                         </span>
 
@@ -2727,16 +2925,16 @@ export default function NeighborAnalyticsPage() {
               </div>
             )}
 
-            {/* TAB 2: 찐이웃 랭킹 */}
+            {/* TAB 2: 찐이웃 랭킹 (v3.0 실측 RFM 스코어링) */}
             {activeTab === 'top' && (
               <div className="bg-white p-6 sm:p-8 rounded-3xl border border-slate-200 shadow-sm space-y-4">
                 <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
                   <div>
                     <h3 className="text-lg font-black text-slate-800 flex items-center gap-2">
-                      <Trophy size={20} className="text-amber-500" /> 실제 찐이웃 소통 랭킹
+                      <Trophy size={20} className="text-amber-500" /> 실측 RFM 찐이웃 소통 랭킹
                     </h3>
                     <p className="text-xs text-slate-500 mt-1">
-                      고객님의 실제 이웃 명단 중에서 최근 포스팅 활동성과 보호 설정이 반영된 찐이웃들입니다.
+                      추정치 없이 최근성(R)·포스트 커버리지(F)·댓글 진정성(Q)·쌍방향성(S) 4축 실데이터로 정밀 채점했습니다.
                     </p>
                   </div>
 
@@ -2745,28 +2943,49 @@ export default function NeighborAnalyticsPage() {
                     <button
                       type="button"
                       onClick={() => setTopFilter('all')}
-                      className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${topFilter === 'all' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                      className={`px-2.5 py-1.5 rounded-lg transition-all cursor-pointer ${topFilter === 'all' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
                     >
                       전체 ({topCommunicators.length})
                     </button>
                     <button
                       type="button"
                       onClick={() => setTopFilter('vip')}
-                      className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${topFilter === 'vip' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                      className={`px-2.5 py-1.5 rounded-lg transition-all cursor-pointer ${topFilter === 'vip' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
                     >
-                      💎 VIP ({topCommunicators.filter((c) => c.statusBadge === 'VIP').length})
+                      💎 VIP ({topCommunicators.filter((c) => c.segment === 'CORE_VIP' || c.statusBadge === 'VIP').length})
                     </button>
                     <button
                       type="button"
-                      onClick={() => setTopFilter('new')}
-                      className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${topFilter === 'new' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                      onClick={() => setTopFilter('unreplied')}
+                      className={`px-2.5 py-1.5 rounded-lg transition-all cursor-pointer ${topFilter === 'unreplied' ? 'bg-white text-sky-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
                     >
-                      🌱 새내기 ({topCommunicators.filter((c) => c.statusBadge === 'NEW').length})
+                      💬 미답글 ({topCommunicators.filter((c) => c.hasUnrepliedComment).length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTopFilter('rising')}
+                      className={`px-2.5 py-1.5 rounded-lg transition-all cursor-pointer ${topFilter === 'rising' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                    >
+                      🔥 급상승 ({topCommunicators.filter((c) => c.segment === 'RISING_NEW' || c.statusBadge === 'NEW').length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTopFilter('silent')}
+                      className={`px-2.5 py-1.5 rounded-lg transition-all cursor-pointer ${topFilter === 'silent' ? 'bg-white text-yellow-800 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                    >
+                      💛 공감팬 ({topCommunicators.filter((c) => c.segment === 'SILENT_FAN').length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTopFilter('bot')}
+                      className={`px-2.5 py-1.5 rounded-lg transition-all cursor-pointer ${topFilter === 'bot' ? 'bg-white text-amber-800 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                    >
+                      🤖 복붙의심 ({topCommunicators.filter((c) => c.isBotSuspect).length})
                     </button>
                     <button
                       type="button"
                       onClick={() => setTopFilter('unvisited')}
-                      className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${topFilter === 'unvisited' ? 'bg-white text-rose-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                      className={`px-2.5 py-1.5 rounded-lg transition-all cursor-pointer ${topFilter === 'unvisited' ? 'bg-white text-rose-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
                     >
                       ⚡ 미답방 ({topCommunicators.filter((c) => !visitedToday[c.id]).length})
                     </button>
@@ -2779,29 +2998,33 @@ export default function NeighborAnalyticsPage() {
                       <tr className="text-xs text-slate-400 border-b border-slate-100">
                         <th className="py-3 px-3">순위</th>
                         <th className="py-3 px-3">실제 이웃 닉네임</th>
-                        <th className="py-3 px-3 text-center">등급</th>
-                        <th className="py-3 px-3 text-center">소통 상태</th>
-                        <th className="py-3 px-3 text-center">신선도</th>
-                        <th className="py-3 px-3 text-center">활동 수준</th>
+                        <th className="py-3 px-3 text-center">RFM 점수 · 등급</th>
+                        <th className="py-3 px-3 text-center">진정성 · 상태</th>
+                        <th className="py-3 px-3 text-center">최근 소통</th>
+                        <th className="py-3 px-3 text-center">실측 활동</th>
                         <th className="py-3 px-3 text-right">답방 / 블로그</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {topCommunicators
                         .filter((c) => {
-                          if (topFilter === 'vip') return c.statusBadge === 'VIP';
-                          if (topFilter === 'new') return c.statusBadge === 'NEW';
+                          if (topFilter === 'vip') return c.segment === 'CORE_VIP' || c.statusBadge === 'VIP';
+                          if (topFilter === 'unreplied') return Boolean(c.hasUnrepliedComment);
+                          if (topFilter === 'rising') return c.segment === 'RISING_NEW' || c.statusBadge === 'NEW';
+                          if (topFilter === 'silent') return c.segment === 'SILENT_FAN';
+                          if (topFilter === 'bot') return Boolean(c.isBotSuspect);
                           if (topFilter === 'unvisited') return !visitedToday[c.id];
                           return true;
                         })
                         .map((c) => {
                           const isVisited = !!visitedToday[c.id];
+                          const rfmTitle = c.rfmBreakdown
+                            ? `최근성(R) ${c.rfmBreakdown.recency}/30 · 커버리지(F) ${c.rfmBreakdown.frequency}/30 · 진정성(Q) ${c.rfmBreakdown.quality}/25 · 쌍방향(S) ${c.rfmBreakdown.reciprocity}/15`
+                            : undefined;
                           return (
-                            <tr key={c.id + c.rank} className="hover:bg-slate-50/80 transition-colors">
-                              <td className="py-3.5 px-3 font-black text-slate-700">
-                                {c.isProtected ? (
-                                  <span className="text-indigo-600 font-black">💎 보호</span>
-                                ) : c.rank === 1 ? (
+                            <tr key={c.id + '_' + c.rank} className="hover:bg-slate-50/80 transition-colors">
+                              <td className="py-3.5 px-3 font-black text-slate-700 whitespace-nowrap">
+                                {c.rank === 1 ? (
                                   <span className="text-amber-500">🥇 1위</span>
                                 ) : c.rank === 2 ? (
                                   <span className="text-slate-400">🥈 2위</span>
@@ -2811,54 +3034,80 @@ export default function NeighborAnalyticsPage() {
                                   `${c.rank}위`
                                 )}
                               </td>
-                              <td className="py-3.5 px-3 font-bold text-slate-800">
-                                {c.nickname}
-                                {c.id && c.id !== c.nickname && isValidNaverId(c.id) && (
-                                  <span className="text-xs text-slate-400 font-normal ml-1.5">(@{c.id})</span>
-                                )}
-                                {c.isProtected && (
-                                  <span className="ml-2 bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded text-[10px] font-bold">
-                                    찐이웃 보호
-                                  </span>
-                                )}
-                              </td>
-                              <td className="py-3.5 px-3 text-center">
-                                <span
-                                  className={`text-[11px] font-black px-2 py-0.5 rounded-full ${
-                                    c.grade === '다이아'
-                                      ? 'bg-blue-100 text-blue-700'
-                                      : c.grade === '골드'
-                                      ? 'bg-amber-100 text-amber-800'
-                                      : c.grade === '실버'
-                                      ? 'bg-slate-200 text-slate-700'
-                                      : 'bg-orange-100 text-orange-800'
-                                  }`}
-                                >
-                                  {c.grade}
-                                </span>
-                              </td>
-                              <td className="py-3.5 px-3 text-center">
-                                {c.statusBadge === 'VIP' ? (
-                                  <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
-                                    💎 VIP
-                                  </span>
-                                ) : c.statusBadge === 'NEW' ? (
-                                  <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
-                                    🌱 새내기
-                                  </span>
-                                ) : (
-                                  <span className="text-[11px] font-medium text-slate-500">
-                                    일반
-                                  </span>
+                              <td className="py-3.5 px-3">
+                                <div className="font-bold text-slate-800 flex items-center gap-1.5 flex-wrap">
+                                  <span>{c.nickname}</span>
+                                  {c.id && c.id !== c.nickname && isValidNaverId(c.id) && (
+                                    <span className="text-xs text-slate-400 font-normal">(@{c.id})</span>
+                                  )}
+                                  {c.isProtected && (
+                                    <span className="bg-indigo-100 text-indigo-700 px-1.5 py-0.5 rounded text-[10px] font-bold">
+                                      보호
+                                    </span>
+                                  )}
+                                </div>
+                                {c.sampleComment && (
+                                  <div className="text-[11px] text-slate-400 mt-0.5 line-clamp-1">
+                                    &ldquo;{c.sampleComment}&rdquo;
+                                  </div>
                                 )}
                               </td>
-                              <td className="py-3.5 px-3 text-center text-xs font-semibold text-slate-500">
-                                {c.lastActiveDate || '최근'}
+                              <td className="py-3.5 px-3 text-center whitespace-nowrap" title={rfmTitle}>
+                                <div className="inline-flex items-center gap-1.5">
+                                  <span className="font-black text-slate-800 text-xs">{c.totalScore}점</span>
+                                  <span
+                                    className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                                      c.grade === '다이아'
+                                        ? 'bg-blue-100 text-blue-700'
+                                        : c.grade === '골드'
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : c.grade === '실버'
+                                        ? 'bg-slate-200 text-slate-700'
+                                        : 'bg-orange-100 text-orange-800'
+                                    }`}
+                                  >
+                                    {c.grade}
+                                  </span>
+                                </div>
+                                {c.rfmBreakdown && (
+                                  <div className="text-[9px] text-slate-400 mt-0.5 font-mono">
+                                    R{c.rfmBreakdown.recency} F{c.rfmBreakdown.frequency} Q{c.rfmBreakdown.quality} S{c.rfmBreakdown.reciprocity}
+                                  </div>
+                                )}
                               </td>
-                              <td className="py-3.5 px-3 text-center font-bold text-emerald-700 text-xs">
-                                {c.activityLevel || '🔥 최상위 활동'}
+                              <td className="py-3.5 px-3 text-center whitespace-nowrap">
+                                <div className="flex flex-col items-center gap-1">
+                                  {c.isBotSuspect ? (
+                                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+                                      🤖 복붙 의심
+                                    </span>
+                                  ) : c.qualityLabel === '정성 댓글' ? (
+                                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                      💎 정성 댓글{c.avgCommentLength ? ` (${c.avgCommentLength}자)` : ''}
+                                    </span>
+                                  ) : c.segment === 'SILENT_FAN' ? (
+                                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-yellow-100 text-yellow-800 border border-yellow-200">
+                                      💛 공감 팬
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                                      {c.qualityLabel || '활동 이웃'}
+                                    </span>
+                                  )}
+                                  {c.hasUnrepliedComment && (
+                                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-200">
+                                      💬 미답글 {c.unrepliedCount || 1}건
+                                    </span>
+                                  )}
+                                </div>
                               </td>
-                              <td className="py-3.5 px-3 text-right">
+                              <td className="py-3.5 px-3 text-center text-xs font-semibold text-slate-500 whitespace-nowrap">
+                                {c.lastActiveDate || '활동 이웃'}
+                              </td>
+                              <td className="py-3.5 px-3 text-center font-bold text-emerald-700 text-xs whitespace-nowrap">
+                                {c.activityLevel || '활성 이웃'}
+                              </td>
+                              <td className="py-3.5 px-3 text-right whitespace-nowrap">
                                 <div className="inline-flex items-center gap-1.5 justify-end">
                                   <button
                                     type="button"
@@ -2893,63 +3142,141 @@ export default function NeighborAnalyticsPage() {
               </div>
             )}
 
-            {/* TAB 3: 종합 소통 분석 */}
+            {/* TAB 3: 종합 소통 분석 (100% 실측 4대 지표 & 동적 AI 처방전) */}
             {activeTab === 'summary' && (
               <div className="space-y-6">
                 <div className="grid md:grid-cols-2 gap-6">
                   <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm">
-                    <h3 className="text-base font-extrabold text-slate-800 mb-4 flex items-center gap-2">
-                      <Heart size={18} className="text-rose-500" /> 공감 및 반응 지수
-                    </h3>
-                    <div className="space-y-3">
+                    <div className="flex items-center justify-between mb-4">
+                      <h3 className="text-base font-extrabold text-slate-800 flex items-center gap-2">
+                        <Heart size={18} className="text-rose-500" /> 4대 실측 소통 건강 지표
+                      </h3>
+                      <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        최근 {diagnostics?.scannedPostCount ?? postCount}편 실측
+                      </span>
+                    </div>
+                    <div className="space-y-4">
                       <div>
                         <div className="flex justify-between text-xs font-bold text-slate-600 mb-1">
-                          <span>글 1개당 평균 공감 수</span>
-                          <span className="text-emerald-600">약 28개 (상위 25%)</span>
+                          <span>글 1개당 평균 이웃 댓글 수</span>
+                          <span className="text-indigo-700 font-black">
+                            {diagnostics ? `${diagnostics.avgCommentsPerPost}개` : '0개'}
+                            {diagnostics?.avgSympathyPerPost !== null && diagnostics?.avgSympathyPerPost !== undefined
+                              ? ` · 공감 ${diagnostics.avgSympathyPerPost}개`
+                              : ''}
+                          </span>
                         </div>
-                        <div className="w-full bg-slate-100 rounded-full h-2">
-                          <div className="bg-rose-500 h-2 rounded-full w-[75%]"></div>
+                        <div className="w-full bg-slate-100 rounded-full h-2.5 overflow-hidden">
+                          <div
+                            className="bg-indigo-500 h-2.5 rounded-full transition-all"
+                            style={{
+                              width: `${Math.min(100, Math.round(((diagnostics?.avgCommentsPerPost || 0) / 15) * 100))}%`
+                            }}
+                          ></div>
+                        </div>
+                        {diagnostics?.avgSympathyPerPost === null && (
+                          <p className="text-[10px] text-slate-400 mt-1">
+                            💡 크롬 확장 프로그램 v2.2로 연동하면 글당 실제 공감(하트) 수와 조용한 공감 팬까지 함께 실측됩니다.
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-xs font-bold text-slate-600 mb-1">
+                          <span>재방문 충성도 (2편 이상 연속 소통)</span>
+                          <span className="text-emerald-700 font-black">
+                            {diagnostics ? `${diagnostics.revisitRate}%` : '0%'}
+                          </span>
+                        </div>
+                        <div className="w-full bg-slate-100 rounded-full h-2.5 overflow-hidden">
+                          <div
+                            className="bg-emerald-500 h-2.5 rounded-full transition-all"
+                            style={{ width: `${Math.min(100, diagnostics?.revisitRate ?? 0)}%` }}
+                          ></div>
                         </div>
                       </div>
+
                       <div>
                         <div className="flex justify-between text-xs font-bold text-slate-600 mb-1">
-                          <span>글 1개당 평균 댓글 수</span>
-                          <span className="text-emerald-600">약 11개 (양호)</span>
+                          <span>댓글 진정성 지수 (복붙·초단답 제외)</span>
+                          <span className="text-teal-700 font-black">
+                            {diagnostics ? `${diagnostics.authenticityRate}%` : '100%'}
+                            {diagnostics?.avgCommentLength ? ` (평균 ${diagnostics.avgCommentLength}자)` : ''}
+                          </span>
                         </div>
-                        <div className="w-full bg-slate-100 rounded-full h-2">
-                          <div className="bg-indigo-500 h-2 rounded-full w-[65%]"></div>
+                        <div className="w-full bg-slate-100 rounded-full h-2.5 overflow-hidden">
+                          <div
+                            className="bg-teal-500 h-2.5 rounded-full transition-all"
+                            style={{ width: `${Math.min(100, diagnostics?.authenticityRate ?? 100)}%` }}
+                          ></div>
                         </div>
                       </div>
+
                       <div>
                         <div className="flex justify-between text-xs font-bold text-slate-600 mb-1">
-                          <span>재방문 이웃 소통율</span>
-                          <span className="text-emerald-600">약 62%</span>
+                          <span>내 답글 응답률 (블로그 주인 소통 성실도)</span>
+                          <span className="text-sky-700 font-black">
+                            {diagnostics?.ownerReplyRate !== null && diagnostics?.ownerReplyRate !== undefined
+                              ? `${diagnostics.ownerReplyRate}%`
+                              : '댓글 데이터 수집 시 자동 계산'}
+                          </span>
                         </div>
-                        <div className="w-full bg-slate-100 rounded-full h-2">
-                          <div className="bg-emerald-500 h-2 rounded-full w-[62%]"></div>
+                        <div className="w-full bg-slate-100 rounded-full h-2.5 overflow-hidden">
+                          <div
+                            className="bg-sky-500 h-2.5 rounded-full transition-all"
+                            style={{ width: `${Math.min(100, diagnostics?.ownerReplyRate ?? 0)}%` }}
+                          ></div>
                         </div>
                       </div>
                     </div>
                   </div>
 
-                  <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex flex-col justify-between">
+                  <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex flex-col justify-between space-y-4">
                     <div>
                       <h3 className="text-base font-extrabold text-slate-800 mb-3 flex items-center gap-2">
-                        <Sparkles size={18} className="text-indigo-600" /> AI 소통 개선 처방전
+                        <Sparkles size={18} className="text-indigo-600" /> 지능형 맞춤 소통 처방전
                       </h3>
-                      <p className="text-xs text-slate-600 leading-relaxed mb-3">
-                        분석된 실제 이웃 <strong>{totalParsedCount}명</strong> 중 약 <strong>{inactiveNeighbors.length}명</strong>이 무소통 정리 대상 후보로 분류되었습니다.
-                      </p>
-                      <div className="bg-emerald-50 border border-emerald-200/60 p-3 rounded-2xl text-xs text-emerald-900 font-semibold">
-                        💡 <strong>추천 솔루션:</strong> 무소통 이웃을 정리해 두시면 네이버 서로이웃 5,000명 한도를 효율적으로 확보하고, 실제 소통하는 이웃들과의 인터랙션을 높일 수 있습니다.
+                      <div className="space-y-2.5">
+                        {(diagnostics?.prescriptions || []).map((p, idx) => (
+                          <div
+                            key={idx}
+                            className={`p-3 rounded-2xl border text-xs space-y-1.5 ${
+                              p.level === 'urgent'
+                                ? 'bg-sky-50 border-sky-200 text-sky-950'
+                                : p.level === 'warn'
+                                ? 'bg-amber-50 border-amber-200 text-amber-950'
+                                : p.level === 'good'
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                                : 'bg-slate-50 border-slate-200 text-slate-800'
+                            }`}
+                          >
+                            <div className="font-black flex items-center justify-between gap-2">
+                              <span>
+                                {p.level === 'urgent' ? '🚨 ' : p.level === 'warn' ? '⚠️ ' : p.level === 'good' ? '💚 ' : '💡 '}
+                                {p.title}
+                              </span>
+                            </div>
+                            <p className="text-[11px] opacity-90 leading-relaxed">{p.detail}</p>
+                            {p.actionTab && p.actionLabel && (
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab(p.actionTab!)}
+                                className="inline-flex items-center gap-1 text-[11px] font-black underline mt-0.5 cursor-pointer"
+                              >
+                                <span>{p.actionLabel}</span>
+                                <ArrowRight size={11} />
+                              </button>
+                            )}
+                          </div>
+                        ))}
                       </div>
                     </div>
 
                     <button
-                      onClick={() => setActiveTab('inactive')}
-                      className="mt-4 w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-extrabold transition-colors flex items-center justify-center gap-1.5"
+                      onClick={() => setActiveTab('routine')}
+                      className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-extrabold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      실제 무소통 이웃 명단 확인하러 가기 <ArrowRight size={14} />
+                      우선순위 정렬된 오늘의 답방 큐 실행하기 <ArrowRight size={14} />
                     </button>
                   </div>
                 </div>
@@ -3316,7 +3643,7 @@ export default function NeighborAnalyticsPage() {
 
             <div className="space-y-1.5">
               <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-indigo-100 text-indigo-800 rounded-full text-xs font-black">
-                <Sparkles size={14} className="text-indigo-600" /> v2.1 최초 1분 설치 · 기존 사용자 업데이트 가이드
+                <Sparkles size={14} className="text-indigo-600" /> v2.2 최초 1분 설치 · 기존 사용자 업데이트 가이드
               </div>
               <h3 className="text-xl font-black text-slate-900">
                 크롬 확장 프로그램 설치 · 업데이트 가이드 🚀
@@ -3395,12 +3722,12 @@ export default function NeighborAnalyticsPage() {
                   <div>반드시 <span className="bg-amber-200/80 px-1.5 py-0.5 rounded font-black text-amber-950">[압축 풀기(X)]</span> 버튼을 누르셔야 정상 작동합니다! (임시 실행 X)</div>
                 </div>
                 <a
-                  href="/downloads/gifty-neighbor-cleaner.zip?v=2.1.0"
-                  download="gifty-neighbor-cleaner-v2.1.zip"
+                  href="/downloads/gifty-neighbor-cleaner.zip?v=2.2.0"
+                  download="gifty-neighbor-cleaner-v2.2.zip"
                   className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl transition-all shadow-sm flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer mt-1"
                 >
                   <Download size={14} />
-                  <span>📥 패키지 다운로드 (.zip)</span>
+                  <span>📥 v2.2 패키지 다운로드 (.zip)</span>
                 </a>
               </div>
 
@@ -3462,12 +3789,12 @@ export default function NeighborAnalyticsPage() {
 
             <div className="flex gap-2 pt-2 border-t border-slate-100">
               <a
-                href="/downloads/gifty-neighbor-cleaner.zip?v=2.1.0"
-                download="gifty-neighbor-cleaner-v2.1.zip"
+                href="/downloads/gifty-neighbor-cleaner.zip?v=2.2.0"
+                download="gifty-neighbor-cleaner-v2.2.zip"
                 className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs transition-colors flex items-center justify-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
               >
                 <Download size={15} />
-                <span>다운로드 시작 (.zip)</span>
+                <span>v2.2 다운로드 시작 (.zip)</span>
               </a>
               <button
                 type="button"

@@ -188,20 +188,52 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
       if (todayMatch) todayVisitors = parseInt(todayMatch[1].replace(/,/g, ''), 10) || 0;
     }
 
-    // RSS에서 최근 글 logNo 목록 추출 (최대 15개 — 이웃 소통 지표용 유지)
+    // RSS에서 최근 글 logNo + 제목 + 발행일 추출 (최대 50개 — 기간 연동 정밀 스캔용)
     const recentLogNos: string[] = [];
+    const recentPosts: NaverExtraPost[] = [];
+    const seenPostIds = new Set<string>();
+
     if (xml) {
-      const seen = new Set<string>();
       const itemMatches = xml.match(/<item[\s\S]*?<\/item>/gi) || [];
       for (const item of itemMatches) {
         const linkMatch = item.match(/<link[^>]*>([\s\S]*?)<\/link>/i);
         const link = linkMatch ? linkMatch[1].trim() : '';
         const m = link.match(/\/(\d{8,15})(?:[/?#]|$)/) || link.match(/logNo=(\d{8,15})/);
-        if (m && m[1] && !seen.has(m[1])) {
-          seen.add(m[1]);
-          recentLogNos.push(m[1]);
+        if (m && m[1] && !seenPostIds.has(m[1])) {
+          seenPostIds.add(m[1]);
+          if (recentLogNos.length < 30) recentLogNos.push(m[1]);
+
+          const titleMatch = item.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+          const rawTitle = (titleMatch ? titleMatch[1] : '')
+            .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, '$1')
+            .replace(/<[^>]+>/g, '')
+            .trim();
+          const pubMatch = item.match(/<pubDate[^>]*>([\s\S]*?)<\/pubDate>/i);
+          let pubDateStr = '';
+          if (pubMatch && pubMatch[1]) {
+            const parsedDate = new Date(pubMatch[1].trim());
+            if (!isNaN(parsedDate.getTime())) {
+              const kst = new Date(parsedDate.getTime() + 9 * 60 * 60 * 1000);
+              pubDateStr = `${kst.getUTCFullYear()}.${String(kst.getUTCMonth() + 1).padStart(2, '0')}.${String(kst.getUTCDate()).padStart(2, '0')}`;
+            }
+          }
+          recentPosts.push({
+            logNo: m[1],
+            title: rawTitle || `포스팅 ${m[1]}`,
+            link: `https://blog.naver.com/${cleanId}/${m[1]}`,
+            pubDate: pubDateStr,
+          });
         }
-        if (recentLogNos.length >= 15) break;
+        if (recentPosts.length >= 50) break;
+      }
+    }
+
+    // 50편 초과 extraPosts가 있으면 중복 제외하고 recentPosts에 병합
+    for (const ep of extraPosts) {
+      if (!seenPostIds.has(ep.logNo)) {
+        seenPostIds.add(ep.logNo);
+        recentPosts.push(ep);
+        if (recentLogNos.length < 30) recentLogNos.push(ep.logNo);
       }
     }
 
@@ -217,6 +249,7 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
           totalVisitors,
           todayVisitors,
           recentLogNos,
+          recentPosts,
           xml: xml || '',
           extraPosts,
         },
