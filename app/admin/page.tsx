@@ -47,6 +47,7 @@ import {
   CustomEmoticon,
 } from '@/lib/emoticonManager';
 import AdminOgBannerStudio from '@/components/AdminOgBannerStudio';
+import AdminGrowthRoadmap from '@/components/AdminGrowthRoadmap';
 
 export default function AdminDashboard() {
   const router = useRouter();
@@ -239,6 +240,13 @@ export default function AdminDashboard() {
         {/* 상단 퀵 네비게이션 탭 */}
         <div className="flex items-center gap-2 mb-8 overflow-x-auto pb-1">
           <a
+            href="#growth-roadmap-section"
+            className="px-4 py-2.5 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5 shrink-0 transition-transform hover:scale-105 active:scale-95"
+          >
+            <span className="text-sm">🚀</span>
+            <span>성장 로드맵 100선</span>
+          </a>
+          <a
             href="#og-banners-section"
             className="px-4 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-white rounded-xl text-xs font-black shadow-sm flex items-center gap-1.5 shrink-0 transition-transform hover:scale-105 active:scale-95"
           >
@@ -412,7 +420,7 @@ export default function AdminDashboard() {
                   </div>
                   <div className="md:col-span-2 pt-2 border-t border-slate-200">
                     <label className="block text-xs font-bold text-slate-700 mb-1">
-                      📱 체험단 다이어리 Firebase Realtime DB URL (선택)
+                      📱 체험단 매니저 Firebase Realtime DB URL (선택)
                     </label>
                     <input
                       type="text"
@@ -1060,6 +1068,9 @@ export default function AdminDashboard() {
               </div>
             )}
           </section>
+
+          {/* 🚀 Gifty 100대 성장 로드맵 (Growth Backlog) */}
+          <AdminGrowthRoadmap />
 
           {/* 📣 카테고리별 홍보용 OG 배너 스튜디오 (8종) */}
           <AdminOgBannerStudio />
