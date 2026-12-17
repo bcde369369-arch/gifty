@@ -9,13 +9,14 @@
 import { calculateMyBlogRankEstimate } from '@/lib/blogRankingData';
 
 export type PostRankStatus =
-  | 'rank1'             // 🥇 최상단 1위
-  | 'rank2_5'           // 🏆 상위 1페이지 (2~5위)
-  | 'rank6_30'          // 🥈 노출권 (6~30위)
+  | 'rank1'             // 🥇 통합검색 최상단 1위
+  | 'rank2_5'           // 🏆 통합검색 1페이지 상위 (2~5위)
+  | 'rank6_30'          // ✅ 통합검색 1페이지 노출
   | 'rank2_30'          // 레거시 호환
   | 'rank30plus'        // 레거시 호환
-  | 'smartblock_miss'   // 🟡 색인 정상 / 스마트블록 미반영
+  | 'smartblock_miss'   // 🟡 색인 정상 / 통합검색 미노출 (블로그탭만 노출 포함)
   | 'total_missing'     // 🔴 완전 누락 (네이버 미색인)
+  | 'check_failed'      // ⚠️ 일시 확인 불가 (네이버 응답 지연/제한)
   | 'missing'           // 레거시 호환
   | 'pending';          // ⚪ 실시간 진단 대기
 
@@ -115,12 +116,26 @@ export interface PostAnalysisItem {
   keywordCandidates?: string[];
   isIndexed?: boolean;
   indexedRank?: number | null;
+  unifiedExposed?: boolean;
+  mobileUnifiedExposed?: boolean;
+  mobileUnifiedRank?: number | null;
+  mobileUnifiedSection?: string | null;
+  pcUnifiedExposed?: boolean;
+  pcUnifiedRank?: number | null;
+  pcUnifiedSection?: string | null;
+  blogTabRank?: number | null;
+  hasAiBriefing?: boolean;
+  hasSmartBlock?: boolean;
+  serpBlocks?: string[];
   naverRank?: number | null;
   naverRankStatus?: PostRankStatus;
   rankText?: string;
   statusBadge?: string;
   diagnosticNote?: string;
   detectedSection?: string;
+  naverUnifiedMobileUrl?: string;
+  naverUnifiedPcUrl?: string;
+  naverBlogKeywordUrl?: string;
   naverSearchUrl?: string;
   naverBlogSearchUrl?: string;
   deepAudit?: NaverPostDeepAudit | null;
@@ -204,6 +219,17 @@ export interface NaverRankResult {
   blogId: string;
   isIndexed: boolean;
   indexedRank: number | null;
+  unifiedExposed?: boolean;
+  mobileUnifiedExposed?: boolean;
+  mobileUnifiedRank?: number | null;
+  mobileUnifiedSection?: string | null;
+  pcUnifiedExposed?: boolean;
+  pcUnifiedRank?: number | null;
+  pcUnifiedSection?: string | null;
+  blogTabRank?: number | null;
+  hasAiBriefing?: boolean;
+  hasSmartBlock?: boolean;
+  serpBlocks?: string[];
   detectedRank: number | null;
   rankStatus: PostRankStatus;
   rankText: string;
@@ -211,6 +237,9 @@ export interface NaverRankResult {
   diagnosticNote: string;
   detectedSection?: string;
   detectedLink?: string | null;
+  naverUnifiedMobileUrl?: string;
+  naverUnifiedPcUrl?: string;
+  naverBlogKeywordUrl?: string;
   naverSearchUrl: string;
   naverBlogSearchUrl: string;
   competitors?: CompetitorSpec[];
@@ -474,9 +503,16 @@ export async function checkNaverPostRank(
   const naverBlogSearchUrl = `https://search.naver.com/search.naver?ssc=tab.blog.all&sm=tab_jum&query=${encodeURIComponent(
     title || keyword
   )}`;
-  const naverSearchUrl = `https://m.search.naver.com/search.naver?where=m_view&sm=mtb_jum&query=${encodeURIComponent(
+  const naverUnifiedMobileUrl = `https://m.search.naver.com/search.naver?where=m&sm=mtp_hty.top&query=${encodeURIComponent(
     keyword
   )}`;
+  const naverUnifiedPcUrl = `https://search.naver.com/search.naver?where=nexearch&sm=top_hty&query=${encodeURIComponent(
+    keyword
+  )}`;
+  const naverBlogKeywordUrl = `https://search.naver.com/search.naver?ssc=tab.blog.all&sm=tab_jum&query=${encodeURIComponent(
+    keyword
+  )}`;
+  const naverSearchUrl = naverUnifiedMobileUrl;
 
   // 1. Cloudflare Pages 엣지 API 우선 호출
   try {
@@ -490,7 +526,10 @@ export async function checkNaverPostRank(
         const d = json.data;
         return {
           ...d,
-          naverSearchUrl: d.naverSearchUrl || d.naverSmartblockSearchUrl || naverSearchUrl,
+          naverUnifiedMobileUrl: d.naverUnifiedMobileUrl || naverUnifiedMobileUrl,
+          naverUnifiedPcUrl: d.naverUnifiedPcUrl || naverUnifiedPcUrl,
+          naverBlogKeywordUrl: d.naverBlogKeywordUrl || naverBlogKeywordUrl,
+          naverSearchUrl: d.naverUnifiedMobileUrl || d.naverSearchUrl || naverSearchUrl,
           naverBlogSearchUrl: d.naverBlogSearchUrl || naverBlogSearchUrl,
         } as NaverRankResult;
       }
@@ -675,7 +714,7 @@ export function recomputeBlogMetricsFromLiveRanks(
 
   for (const p of updatedPosts) {
     const st = p.naverRankStatus || 'pending';
-    if (st !== 'pending') {
+    if (st !== 'pending' && st !== 'check_failed') {
       checkedTotal++;
       if (st === 'rank1' || st === 'rank2_5' || st === 'rank6_30' || st === 'rank2_30') {
         exposedTotal++;
@@ -772,8 +811,10 @@ export function buildNaverRewriteQueue(posts: PostAnalysisItem[]): RewritePriori
         title: p.title,
         link: p.link,
         severity: 'high',
-        badge: '🟡 스마트블록 재진입 대상',
-        reason: `색인은 정상이지만 '${p.searchKeyword || '핵심 키워드'}' 스마트블록 30위 밖입니다.`,
+        badge: p.blogTabRank ? `🟡 통검 미노출 (블로그탭 ${p.blogTabRank}위)` : '🟡 통합검색 재진입 대상',
+        reason: p.blogTabRank
+          ? `블로그 탭 ${p.blogTabRank}위이지만 '${p.searchKeyword || '핵심 키워드'}' 실제 통합검색 1페이지에는 미노출입니다.`
+          : `색인은 정상이지만 '${p.searchKeyword || '핵심 키워드'}' 통합검색 1페이지에 미반영 상태입니다.`,
         action: '상위 1~3위 경쟁글 비교 후 부족한 사진·움짤·분량을 보강하고 세부 키워드로 제목을 조정하세요.',
       });
     } else if (p.status === 'warning' || p.dwellSeconds < 55) {
@@ -1038,7 +1079,13 @@ export function generateSmartBlogAnalysis(blogId: string): BlogAnalysisResult {
       rankText: '진단 대기',
       statusBadge: '실시간 진단 필요',
       diagnosticNote: '실시간 진단 버튼을 눌러 네이버 노출 상태를 확인하세요.',
-      naverSearchUrl: `https://m.search.naver.com/search.naver?where=m_view&sm=mtb_jum&query=${encodeURIComponent(
+      naverUnifiedMobileUrl: `https://m.search.naver.com/search.naver?where=m&sm=mtp_hty.top&query=${encodeURIComponent(
+        searchKeyword
+      )}`,
+      naverUnifiedPcUrl: `https://search.naver.com/search.naver?where=nexearch&sm=top_hty&query=${encodeURIComponent(
+        searchKeyword
+      )}`,
+      naverSearchUrl: `https://m.search.naver.com/search.naver?where=m&sm=mtp_hty.top&query=${encodeURIComponent(
         searchKeyword
       )}`,
       naverBlogSearchUrl: `https://search.naver.com/search.naver?ssc=tab.blog.all&sm=tab_jum&query=${encodeURIComponent(
@@ -1223,7 +1270,13 @@ export function parseNaverRssXml(
           rankText: '진단 대기',
           statusBadge: '실시간 진단 필요',
           diagnosticNote: '진단 버튼을 눌러 실시간 색인 및 스마트블록 순위를 확인하세요.',
-          naverSearchUrl: `https://m.search.naver.com/search.naver?where=m_view&sm=mtb_jum&query=${encodeURIComponent(
+          naverUnifiedMobileUrl: `https://m.search.naver.com/search.naver?where=m&sm=mtp_hty.top&query=${encodeURIComponent(
+            searchKeyword
+          )}`,
+          naverUnifiedPcUrl: `https://search.naver.com/search.naver?where=nexearch&sm=top_hty&query=${encodeURIComponent(
+            searchKeyword
+          )}`,
+          naverSearchUrl: `https://m.search.naver.com/search.naver?where=m&sm=mtp_hty.top&query=${encodeURIComponent(
             searchKeyword
           )}`,
           naverBlogSearchUrl: `https://search.naver.com/search.naver?ssc=tab.blog.all&sm=tab_jum&query=${encodeURIComponent(
@@ -1267,7 +1320,13 @@ export function parseNaverRssXml(
         rankText: '진단 대기',
         statusBadge: '실시간 진단 필요',
         diagnosticNote: '실본문 딥진단 또는 순위 진단을 실행하세요.',
-        naverSearchUrl: `https://m.search.naver.com/search.naver?where=m_view&sm=mtb_jum&query=${encodeURIComponent(
+        naverUnifiedMobileUrl: `https://m.search.naver.com/search.naver?where=m&sm=mtp_hty.top&query=${encodeURIComponent(
+          searchKeyword
+        )}`,
+        naverUnifiedPcUrl: `https://search.naver.com/search.naver?where=nexearch&sm=top_hty&query=${encodeURIComponent(
+          searchKeyword
+        )}`,
+        naverSearchUrl: `https://m.search.naver.com/search.naver?where=m&sm=mtp_hty.top&query=${encodeURIComponent(
           searchKeyword
         )}`,
         naverBlogSearchUrl: `https://search.naver.com/search.naver?ssc=tab.blog.all&sm=tab_jum&query=${encodeURIComponent(

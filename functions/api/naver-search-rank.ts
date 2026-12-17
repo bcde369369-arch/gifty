@@ -1,9 +1,10 @@
 /**
- * Cloudflare Pages Edge Function: G-Inspect™ 차세대 3단계 네이버 정밀 진단 & 경쟁글 비교 엔진 v2.0
- * 1단계: 네이버 공식 블로그 탭(ssc=tab.blog.all) 문서 색인(인덱싱) 검사
- * 2단계: 네이버 모바일 스마트블록/VIEW(where=m_view) 실시간 키워드 순위 & 영역명 검사
- * 3단계: 색인 완료 여부 vs 스마트블록 미반영 정밀 분리 판정
- * 4단계(옵션 compareTop=1): 현재 상위 1~3위 경쟁 포스팅 실본문 병렬 크롤링 → 1:1 스펙 격차 비교
+ * Cloudflare Pages Edge Function: G-Inspect™ v3.0 네이버 통합검색(모바일+PC) 실노출 정밀 검증 엔진
+ * 1단계: 실제 모바일 통합검색(where=m) + PC 통합검색(where=nexearch) 병렬 크롤링 & 섹션/블록별 정밀 파싱
+ *        (인기글 / 스마트블록 / AI 브리핑 / 인플루언서 / 통합검색 블로그 영역 분리 탐지)
+ * 2단계: 키워드 블로그 탭(ssc=tab.blog.all) 순위 분리 조회 → "통합검색 실노출" vs "블로그탭만 노출" 명확 구분
+ * 3단계: 글 제목 전체 색인(ssc=tab.blog.all) 확인 + 네트워크/차단 오류 분리(오진 방지)
+ * 4단계(옵션 compareTop=1): 실제 통합검색 상위 1~3위 경쟁 포스팅 실본문 병렬 크롤링 → 1:1 스펙 격차 비교
  */
 
 type Env = Record<string, unknown>;
@@ -20,6 +21,19 @@ export interface CompetitorSpec {
   isMyBlog: boolean;
 }
 
+export interface UnifiedMatchInfo {
+  exposed: boolean;
+  rank: number | null;
+  sectionName: string | null;
+  sectionRank: number | null;
+  totalBlogLinks: number;
+  hasAiBriefing: boolean;
+  hasSmartBlock: boolean;
+  serpBlocks: string[];
+  fetchOk: boolean;
+  blocked: boolean;
+}
+
 export interface DetailedRankResult {
   keyword: string;
   searchTitle?: string;
@@ -27,16 +41,40 @@ export interface DetailedRankResult {
   targetUrl: string;
   isIndexed: boolean;
   indexedRank: number | null;
+  // 통합검색 실노출 핵심 필드 (v3.0)
+  unifiedExposed: boolean;
+  mobileUnifiedExposed: boolean;
+  mobileUnifiedRank: number | null;
+  mobileUnifiedSection: string | null;
+  pcUnifiedExposed: boolean;
+  pcUnifiedRank: number | null;
+  pcUnifiedSection: string | null;
+  blogTabRank: number | null;
+  hasAiBriefing: boolean;
+  hasSmartBlock: boolean;
+  serpBlocks: string[];
+  // 기존 호환 필드
   detectedRank: number | null;
-  rankStatus: 'rank1' | 'rank2_5' | 'rank6_30' | 'smartblock_miss' | 'total_missing' | 'pending';
+  rankStatus:
+    | 'rank1'
+    | 'rank2_5'
+    | 'rank6_30'
+    | 'smartblock_miss'
+    | 'total_missing'
+    | 'check_failed'
+    | 'pending';
   rankText: string;
   statusBadge: string;
   diagnosticNote: string;
-  detectedSection: string; // 탐지된 스마트블록/영역명
+  detectedSection: string;
   topLinksCount: number;
+  // 검증 바로가기 URL
+  naverUnifiedMobileUrl: string;
+  naverUnifiedPcUrl: string;
+  naverBlogKeywordUrl: string;
   naverBlogSearchUrl: string;
   naverSmartblockSearchUrl: string;
-  naverSearchUrl: string; // 프론트 호환 alias
+  naverSearchUrl: string;
   competitors?: CompetitorSpec[];
   competitorAvg?: {
     charCount: number;
@@ -48,11 +86,22 @@ export interface DetailedRankResult {
 }
 
 const MOBILE_USER_AGENT =
-  'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1';
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
 const DESKTOP_USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 
-async function fetchHtmlWithTimeout(targetUrl: string, userAgent: string, timeoutMs = 5500): Promise<string> {
+interface FetchResult {
+  ok: boolean;
+  status: number;
+  html: string;
+  blocked: boolean;
+}
+
+async function fetchHtmlWithTimeout(
+  targetUrl: string,
+  userAgent: string,
+  timeoutMs = 5500
+): Promise<FetchResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -61,12 +110,19 @@ async function fetchHtmlWithTimeout(targetUrl: string, userAgent: string, timeou
       headers: {
         'User-Agent': userAgent,
         Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'ko-KR,ko;q=0.9',
+        'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8',
       },
     });
-    return res.ok ? await res.text() : '';
+    if (!res.ok) {
+      return { ok: false, status: res.status, html: '', blocked: res.status === 403 || res.status === 429 };
+    }
+    const html = await res.text();
+    const blocked =
+      html.length < 1500 &&
+      /captcha|자동입력\s*방지|비정상적인\s*접근|서비스\s*이용이\s*제한/i.test(html);
+    return { ok: !blocked && html.length > 0, status: res.status, html: blocked ? '' : html, blocked };
   } catch {
-    return '';
+    return { ok: false, status: 0, html: '', blocked: false };
   } finally {
     clearTimeout(timer);
   }
@@ -88,6 +144,12 @@ function decodeHtmlEntities(input: string): string {
       const n = parseInt(code, 10);
       return Number.isNaN(n) || n > 0x10ffff ? '' : String.fromCodePoint(n);
     });
+}
+
+function stripTags(html: string): string {
+  return decodeHtmlEntities(html.replace(/<[^>]+>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function extractDivInnerHtml(html: string, openTagRegex: RegExp): string | null {
@@ -117,30 +179,14 @@ function extractNaverBlogLinks(html: string): string[] {
   let m: RegExpExecArray | null;
 
   while ((m = linkRegex.exec(html)) !== null) {
-    let rawLink = m[1].replace('http://', 'https://').split('?')[0];
-    rawLink = rawLink.replace('m.blog.naver.com', 'blog.naver.com');
-    if (/\/([a-zA-Z0-9_-]+)\/([0-9]+)/.test(rawLink) && !seen.has(rawLink)) {
+    let rawLink = m[1].replace(/^http:\/\//i, 'https://').split('?')[0].split('#')[0];
+    rawLink = rawLink.replace('m.blog.naver.com', 'blog.naver.com').replace(/\/$/, '');
+    if (/blog\.naver\.com\/([a-zA-Z0-9_-]+)\/([0-9]+)$/.test(rawLink) && !seen.has(rawLink)) {
       seen.add(rawLink);
       uniqueLinks.push(rawLink);
     }
   }
   return uniqueLinks;
-}
-
-/** 모바일 검색 HTML에서 노출 영역(스마트블록/인기글/VIEW 등) 명칭 탐지 */
-function detectSearchSectionName(html: string): string {
-  const sbMatch =
-    html.match(/class=["'][^"']*(?:fds-comps-header-headline|api_title|title_area)[^"']*["'][^>]*>([^<]{2,30})</i);
-  if (sbMatch && sbMatch[1]) {
-    const clean = sbMatch[1].replace(/\s+/g, ' ').trim();
-    if (clean && !/네이버|검색|통합/.test(clean)) {
-      return `스마트블록 · ${clean}`;
-    }
-  }
-  if (/smart_block|fds-ugc-block-mod/i.test(html)) {
-    return '스마트블록 인기글';
-  }
-  return '모바일 VIEW · 블로그';
 }
 
 /** 링크 목록에서 내 블로그 포스팅 링크 인덱스 탐색 (targetUrl 정확 일치 최우선) */
@@ -155,6 +201,7 @@ function findPostRank(
         .replace(/^http:\/\//i, 'https://')
         .replace('m.blog.naver.com', 'blog.naver.com')
         .split('?')[0]
+        .split('#')[0]
         .replace(/\/$/, '')
         .toLowerCase()
     : '';
@@ -171,7 +218,6 @@ function findPostRank(
         return i + 1;
       }
     }
-    // 특정 포스팅 URL이 지정된 경우 다른 글 오판 방지
     if (options?.exactOnly || targetLogNoMatch) {
       return null;
     }
@@ -190,6 +236,180 @@ function findPostRank(
   return null;
 }
 
+/** 단일 <section> HTML에서 블록 헤더명과 유형 판별 */
+function classifySectionBlock(sectionHtml: string): {
+  label: string;
+  isAiBriefing: boolean;
+  isSmartBlock: boolean;
+} {
+  const isAiBriefing =
+    /ai_briefing|fds-ai-briefing|ai-briefing|AI\s*브리핑|sp_nai/i.test(sectionHtml);
+  const isSmartBlock =
+    /fds-ugc-block-mod|smart_block|fds-comps-header-headline|sp_ntotal|sp_nreview/i.test(sectionHtml);
+  const isInfluencer = /in\.naver\.com|sp_ninfluencer|인플루언서\s*콘텐츠/i.test(sectionHtml);
+  const isPopular = /인기글|fds-ugc-block-mod-list/i.test(sectionHtml);
+
+  // 섹션 내부 헤더 텍스트 추출
+  const headerPatterns = [
+    /<(?:h2|h3|span|div)[^>]*class=["'][^"']*(?:fds-comps-header-headline|api_title|title_area|sds-comps-header-title|tit_area)[^"']*["'][^>]*>([\s\S]{2,160}?)<\/(?:h2|h3|span|div)>/i,
+    /<h2[^>]*>([\s\S]{2,120}?)<\/h2>/i,
+  ];
+
+  let heading = '';
+  for (const pat of headerPatterns) {
+    const m = sectionHtml.match(pat);
+    if (m && m[1]) {
+      const cleaned = stripTags(m[1])
+        .replace(/더보기|도움말|알림|광고|AD|접기|펼치기/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleaned.length >= 2 && cleaned.length <= 36 && !/^(네이버|검색|통합검색|관련\s*검색어)$/.test(cleaned)) {
+        heading = cleaned;
+        break;
+      }
+    }
+  }
+
+  if (isAiBriefing) {
+    return {
+      label: heading ? `AI 브리핑 · ${heading}` : 'AI 브리핑',
+      isAiBriefing: true,
+      isSmartBlock,
+    };
+  }
+  if (isInfluencer) {
+    return {
+      label: heading ? `인플루언서 · ${heading}` : '인플루언서 영역',
+      isAiBriefing: false,
+      isSmartBlock,
+    };
+  }
+  if (isSmartBlock) {
+    if (heading) {
+      const prefix = /인기글/.test(heading) ? '' : '스마트블록 · ';
+      return { label: `${prefix}${heading}`, isAiBriefing: false, isSmartBlock: true };
+    }
+    return {
+      label: isPopular ? '인기글 스마트블록' : '스마트블록',
+      isAiBriefing: false,
+      isSmartBlock: true,
+    };
+  }
+  if (heading) {
+    return { label: heading, isAiBriefing: false, isSmartBlock: false };
+  }
+  return { label: '통합검색 블로그', isAiBriefing: false, isSmartBlock: false };
+}
+
+/** 실제 네이버 통합검색(모바일/PC) HTML을 섹션 단위로 정밀 파싱 */
+function parseUnifiedSearchHtml(
+  fetchRes: FetchResult,
+  blogId: string,
+  targetUrl: string
+): { info: UnifiedMatchInfo; allBlogLinks: string[] } {
+  if (!fetchRes.ok || !fetchRes.html) {
+    return {
+      info: {
+        exposed: false,
+        rank: null,
+        sectionName: null,
+        sectionRank: null,
+        totalBlogLinks: 0,
+        hasAiBriefing: false,
+        hasSmartBlock: false,
+        serpBlocks: [],
+        fetchOk: fetchRes.ok,
+        blocked: fetchRes.blocked,
+      },
+      allBlogLinks: [],
+    };
+  }
+
+  const html = fetchRes.html;
+  const sections = html.match(/<section\b[^>]*>[\s\S]*?<\/section>/gi) || [];
+
+  let hasAiBriefing = /ai_briefing|fds-ai-briefing|AI\s*브리핑/i.test(html);
+  let hasSmartBlock = /fds-ugc-block-mod|smart_block|fds-comps-header-headline/i.test(html);
+
+  const serpBlocks: string[] = [];
+  const seenBlocks = new Set<string>();
+  const allBlogLinks: string[] = [];
+  const seenGlobalLinks = new Set<string>();
+
+  let matchedSectionName: string | null = null;
+  let matchedSectionRank: number | null = null;
+
+  const chunks = sections.length > 0 ? sections : [html];
+
+  for (const chunk of chunks) {
+    const meta = classifySectionBlock(chunk);
+    if (meta.isAiBriefing) hasAiBriefing = true;
+    if (meta.isSmartBlock) hasSmartBlock = true;
+
+    const sectionLinks = extractNaverBlogLinks(chunk);
+
+    // 통합검색 상단 SERP 블록 구성 요약 기록 (블로그 링크가 있거나 AI 브리핑/스마트블록인 섹션)
+    if (
+      (sectionLinks.length > 0 || meta.isAiBriefing || meta.isSmartBlock) &&
+      meta.label &&
+      !seenBlocks.has(meta.label) &&
+      serpBlocks.length < 6
+    ) {
+      seenBlocks.add(meta.label);
+      serpBlocks.push(meta.label);
+    }
+
+    for (const link of sectionLinks) {
+      if (!seenGlobalLinks.has(link)) {
+        seenGlobalLinks.add(link);
+        allBlogLinks.push(link);
+      }
+    }
+
+    // 내 글이 이 섹션 안에 있는지 확인 (최초 발견 블록 우선)
+    if (matchedSectionName === null && sectionLinks.length > 0) {
+      const localRank = findPostRank(sectionLinks, blogId, targetUrl);
+      if (localRank !== null) {
+        matchedSectionName = meta.label;
+        matchedSectionRank = localRank;
+      }
+    }
+  }
+
+  // 만약 <section> 밖(예: div 래퍼)에 블로그 링크가 있는 경우 보완
+  if (allBlogLinks.length === 0) {
+    const fallbackLinks = extractNaverBlogLinks(html);
+    for (const link of fallbackLinks) {
+      if (!seenGlobalLinks.has(link)) {
+        seenGlobalLinks.add(link);
+        allBlogLinks.push(link);
+      }
+    }
+  }
+
+  const overallRank = findPostRank(allBlogLinks, blogId, targetUrl);
+  if (overallRank !== null && !matchedSectionName) {
+    matchedSectionName = hasSmartBlock ? '스마트블록 · 통합검색' : '통합검색 블로그';
+    matchedSectionRank = overallRank;
+  }
+
+  return {
+    info: {
+      exposed: overallRank !== null,
+      rank: overallRank,
+      sectionName: matchedSectionName,
+      sectionRank: matchedSectionRank,
+      totalBlogLinks: allBlogLinks.length,
+      hasAiBriefing,
+      hasSmartBlock,
+      serpBlocks,
+      fetchOk: true,
+      blocked: false,
+    },
+    allBlogLinks,
+  };
+}
+
 /** 경쟁 상위글 1편의 핵심 스펙(글자수/사진/GIF/동영상) 초고속 크롤링 */
 async function crawlCompetitorSpec(
   rawLink: string,
@@ -202,8 +422,9 @@ async function crawlCompetitorSpec(
   const logNo = m[2];
   const mobileUrl = `https://m.blog.naver.com/${encodeURIComponent(compBlogId)}/${encodeURIComponent(logNo)}`;
 
-  const html = await fetchHtmlWithTimeout(mobileUrl, MOBILE_USER_AGENT, 3500);
-  if (!html) return null;
+  const res = await fetchHtmlWithTimeout(mobileUrl, MOBILE_USER_AGENT, 3500);
+  if (!res.ok || !res.html) return null;
+  const html = res.html;
 
   try {
     const titleMatch =
@@ -292,65 +513,151 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
   try {
     const searchKeyword = keyword || title;
     const searchTitle = title || keyword;
+    const sameQuery = searchKeyword.toLowerCase() === searchTitle.toLowerCase();
 
-    const blogTabSearchUrl = `https://search.naver.com/search.naver?ssc=tab.blog.all&sm=tab_jum&query=${encodeURIComponent(searchTitle)}`;
-    const smartblockSearchUrl = `https://m.search.naver.com/search.naver?where=m_view&sm=mtb_jum&query=${encodeURIComponent(searchKeyword)}`;
+    // 실제 통합검색(모바일/PC) + 블로그 탭(키워드/제목) URL
+    const naverUnifiedMobileUrl = `https://m.search.naver.com/search.naver?where=m&sm=mtp_hty.top&query=${encodeURIComponent(
+      searchKeyword
+    )}`;
+    const naverUnifiedPcUrl = `https://search.naver.com/search.naver?where=nexearch&sm=top_hty&query=${encodeURIComponent(
+      searchKeyword
+    )}`;
+    const naverBlogKeywordUrl = `https://search.naver.com/search.naver?ssc=tab.blog.all&sm=tab_jum&query=${encodeURIComponent(
+      searchKeyword
+    )}`;
+    const naverBlogSearchUrl = `https://search.naver.com/search.naver?ssc=tab.blog.all&sm=tab_jum&query=${encodeURIComponent(
+      searchTitle
+    )}`;
 
-    // 1단계 & 2단계 병렬 실행 (타임아웃 보호 + 도메인별 UA 분리)
-    const [blogTabHtml, viewHtml] = await Promise.all([
-      fetchHtmlWithTimeout(blogTabSearchUrl, DESKTOP_USER_AGENT, 5500),
-      fetchHtmlWithTimeout(smartblockSearchUrl, MOBILE_USER_AGENT, 5500),
+    // 1단계: 모바일 통합검색 + PC 통합검색 + 키워드 블로그탭 + 제목 색인 병렬 조회
+    const [mobileUnifiedRes, pcUnifiedRes, blogTabKeywordRes, blogTabTitleRes] = await Promise.all([
+      fetchHtmlWithTimeout(naverUnifiedMobileUrl, MOBILE_USER_AGENT, 5500),
+      fetchHtmlWithTimeout(naverUnifiedPcUrl, DESKTOP_USER_AGENT, 5500),
+      fetchHtmlWithTimeout(naverBlogKeywordUrl, DESKTOP_USER_AGENT, 5000),
+      sameQuery
+        ? Promise.resolve<FetchResult | null>(null)
+        : fetchHtmlWithTimeout(naverBlogSearchUrl, DESKTOP_USER_AGENT, 5000),
     ]);
 
-    const indexedLinks = blogTabHtml ? extractNaverBlogLinks(blogTabHtml) : [];
-    const indexedRank = findPostRank(indexedLinks, blogId, targetUrl, { exactOnly: Boolean(targetUrl) });
-    const isIndexed = indexedRank !== null;
+    const effectiveTitleRes = blogTabTitleRes ?? blogTabKeywordRes;
 
-    const viewLinks = viewHtml ? extractNaverBlogLinks(viewHtml) : [];
-    const detectedRank = findPostRank(viewLinks, blogId, targetUrl);
-    const detectedSection = viewHtml ? detectSearchSectionName(viewHtml) : '모바일 VIEW · 블로그';
+    // 2단계: 모바일·PC 통합검색 섹션별 정밀 파싱
+    const mobileParsed = parseUnifiedSearchHtml(mobileUnifiedRes, blogId, targetUrl);
+    const pcParsed = parseUnifiedSearchHtml(pcUnifiedRes, blogId, targetUrl);
 
-    // 3단계: 정밀 융합 판정
-    let rankStatus: 'rank1' | 'rank2_5' | 'rank6_30' | 'smartblock_miss' | 'total_missing' = 'smartblock_miss';
-    let rankText = '30위 밖';
-    let statusBadge = '스마트블록 미반영';
+    const blogTabKeywordLinks = blogTabKeywordRes.ok ? extractNaverBlogLinks(blogTabKeywordRes.html) : [];
+    const blogTabRank = findPostRank(blogTabKeywordLinks, blogId, targetUrl);
+
+    const titleIndexedLinks = effectiveTitleRes.ok ? extractNaverBlogLinks(effectiveTitleRes.html) : [];
+    const indexedRank = findPostRank(titleIndexedLinks, blogId, targetUrl, { exactOnly: Boolean(targetUrl) });
+    const isIndexed = indexedRank !== null || mobileParsed.info.exposed || pcParsed.info.exposed || blogTabRank !== null;
+
+    // 통합검색 종합 지표
+    const mobileExposed = mobileParsed.info.exposed;
+    const pcExposed = pcParsed.info.exposed;
+    const unifiedExposed = mobileExposed || pcExposed;
+    const detectedRank = mobileParsed.info.rank ?? pcParsed.info.rank;
+
+    const hasAiBriefing = mobileParsed.info.hasAiBriefing || pcParsed.info.hasAiBriefing;
+    const hasSmartBlock = mobileParsed.info.hasSmartBlock || pcParsed.info.hasSmartBlock;
+    const serpBlocks =
+      mobileParsed.info.serpBlocks.length > 0 ? mobileParsed.info.serpBlocks : pcParsed.info.serpBlocks;
+
+    const detectedSection =
+      mobileParsed.info.sectionName ||
+      pcParsed.info.sectionName ||
+      (blogTabRank !== null ? '블로그 탭 전용 (통합검색 미노출)' : serpBlocks[0] || '모바일 통합검색');
+
+    // 3단계: 정밀 융합 판정 (통합검색 실노출 최우선 + 차단/오류 오진 방지)
+    let rankStatus: DetailedRankResult['rankStatus'] = 'smartblock_miss';
+    let rankText = '통검 미노출';
+    let statusBadge = '색인 정상 / 통검 미노출';
     let diagnosticNote = '';
 
-    if (detectedRank === 1) {
-      rankStatus = 'rank1';
-      rankText = '🥇 1위';
-      statusBadge = '최상단 1위';
-      diagnosticNote = `[${detectedSection}] 키워드 검색 시 최상단 1위에 정상 노출되고 있습니다.`;
-    } else if (detectedRank && detectedRank <= 5) {
-      rankStatus = 'rank2_5';
-      rankText = `🏆 ${detectedRank}위`;
-      statusBadge = '상위 1페이지';
-      diagnosticNote = `[${detectedSection}] 1페이지 상단(${detectedRank}위)에 안정적으로 노출 중입니다.`;
-    } else if (detectedRank && detectedRank <= 30) {
-      rankStatus = 'rank6_30';
-      rankText = `🥈 ${detectedRank}위`;
-      statusBadge = '노출권 진입';
-      diagnosticNote = `[${detectedSection}] ${detectedRank}위에 노출 중입니다. 상위 1~3위 스펙과 비교해 보강하면 1페이지 도약이 가능합니다.`;
+    const allUnifiedFailed = !mobileParsed.info.fetchOk && !pcParsed.info.fetchOk;
+    const allFailed = allUnifiedFailed && !effectiveTitleRes.ok;
+
+    if (unifiedExposed && detectedRank !== null) {
+      const deviceNotes: string[] = [];
+      if (mobileExposed && mobileParsed.info.rank !== null) {
+        deviceNotes.push(
+          `모바일 통검 ${mobileParsed.info.rank}위(${mobileParsed.info.sectionName || '통합검색'})`
+        );
+      } else if (mobileParsed.info.fetchOk) {
+        deviceNotes.push('모바일 통검 미노출');
+      }
+      if (pcExposed && pcParsed.info.rank !== null) {
+        deviceNotes.push(`PC 통검 ${pcParsed.info.rank}위(${pcParsed.info.sectionName || '통합검색'})`);
+      } else if (pcParsed.info.fetchOk) {
+        deviceNotes.push('PC 통검 미노출');
+      }
+      const deviceSummary = deviceNotes.join(' · ');
+
+      if (detectedRank === 1) {
+        rankStatus = 'rank1';
+        rankText = '🥇 통검 1위';
+        statusBadge = '통합검색 최상단 1위';
+        diagnosticNote = `실제 통합검색 최상단 1위 노출 확인! (${deviceSummary})`;
+      } else if (detectedRank <= 5) {
+        rankStatus = 'rank2_5';
+        rankText = `🏆 통검 ${detectedRank}위`;
+        statusBadge = '통합검색 1페이지 상위';
+        diagnosticNote = `실제 통합검색 1페이지 상위에 정상 노출 중입니다. (${deviceSummary})`;
+      } else {
+        rankStatus = 'rank6_30';
+        rankText = `✅ 통검 ${detectedRank}위`;
+        statusBadge = '통합검색 1페이지 노출';
+        diagnosticNote = `실제 통합검색 1페이지에 노출 중입니다. (${deviceSummary})`;
+      }
+    } else if (allFailed) {
+      rankStatus = 'check_failed';
+      rankText = '재확인 필요';
+      statusBadge = '네이버 응답 지연';
+      diagnosticNote =
+        '네이버 검색 서버 응답 지연 또는 일시 제한으로 확인하지 못했습니다. 잠시 후 새로고침 버튼을 눌러 재진단하세요.';
+    } else if (blogTabRank !== null) {
+      rankStatus = 'smartblock_miss';
+      rankText = `블로그탭 ${blogTabRank}위`;
+      statusBadge = '통검 미노출 · 블로그탭만';
+      const serpHint = hasAiBriefing
+        ? ' (현재 통합검색 상단에 AI 브리핑·스마트블록이 배치된 키워드입니다.)'
+        : hasSmartBlock
+        ? ' (현재 통합검색 스마트블록 경쟁에서 밀린 상태입니다.)'
+        : '';
+      diagnosticNote = `블로그 탭에는 ${blogTabRank}위로 노출되지만, 실제 모바일·PC 통합검색 1페이지에는 노출되지 않았습니다.${serpHint}`;
     } else if (isIndexed) {
       rankStatus = 'smartblock_miss';
-      rankText = '스마트블록 미반영';
-      statusBadge = '색인 정상 / 순위 밖';
+      rankText = '통검 미노출';
+      statusBadge = '색인 정상 / 통검 미노출';
       diagnosticNote =
-        '네이버에 정상 색인(수집)되었으나 해당 키워드 경쟁 밀림 또는 스마트블록 미반영 상태입니다. (제목 전체 검색 시 정상 노출)';
+        '글 제목 전체 검색 시 색인은 정상이나, 해당 키워드의 통합검색 1페이지 및 블로그탭 상위에는 미반영 상태입니다.';
+    } else if (!effectiveTitleRes.ok || effectiveTitleRes.blocked) {
+      rankStatus = 'check_failed';
+      rankText = '재확인 필요';
+      statusBadge = '색인 확인 지연';
+      diagnosticNote =
+        '네이버 색인 확인 응답이 지연되어 누락 여부를 확정하지 못했습니다. 잠시 후 다시 시도해주세요.';
     } else {
       rankStatus = 'total_missing';
       rankText = '완전 누락';
       statusBadge = '네이버 미색인';
       diagnosticNote =
-        '글 제목 전체로 검색해도 네이버 블로그탭에 나오지 않는 완전 누락(미색인/저품질/72시간 누락) 상태입니다.';
+        '글 제목 전체로 검색해도 네이버 블로그탭에 나오지 않는 완전 누락(미색인/저품질/수집지연) 상태입니다.';
     }
 
-    // 4단계(옵션): 상위 1~3위 경쟁글 실본문 병렬 스펙 수집
+    // 4단계(옵션): 실제 통합검색 상위 1~3위 경쟁글 실본문 병렬 스펙 수집
     let competitors: CompetitorSpec[] | undefined;
     let competitorAvg: DetailedRankResult['competitorAvg'] = null;
 
-    if (compareTop && viewLinks.length > 0) {
-      const top3Links = viewLinks.slice(0, 3);
+    const topSourceLinks =
+      mobileParsed.allBlogLinks.length > 0
+        ? mobileParsed.allBlogLinks
+        : pcParsed.allBlogLinks.length > 0
+        ? pcParsed.allBlogLinks
+        : blogTabKeywordLinks;
+
+    if (compareTop && topSourceLinks.length > 0) {
+      const top3Links = topSourceLinks.slice(0, 3);
       const crawled = await Promise.all(
         top3Links.map((link, idx) => crawlCompetitorSpec(link, idx + 1, blogId))
       );
@@ -375,16 +682,30 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
       targetUrl,
       isIndexed,
       indexedRank,
+      unifiedExposed,
+      mobileUnifiedExposed: mobileExposed,
+      mobileUnifiedRank: mobileParsed.info.rank,
+      mobileUnifiedSection: mobileParsed.info.sectionName,
+      pcUnifiedExposed: pcExposed,
+      pcUnifiedRank: pcParsed.info.rank,
+      pcUnifiedSection: pcParsed.info.sectionName,
+      blogTabRank,
+      hasAiBriefing,
+      hasSmartBlock,
+      serpBlocks,
       detectedRank,
       rankStatus,
       rankText,
       statusBadge,
       diagnosticNote,
       detectedSection,
-      topLinksCount: viewLinks.length,
-      naverBlogSearchUrl: blogTabSearchUrl,
-      naverSmartblockSearchUrl: smartblockSearchUrl,
-      naverSearchUrl: smartblockSearchUrl,
+      topLinksCount: topSourceLinks.length,
+      naverUnifiedMobileUrl,
+      naverUnifiedPcUrl,
+      naverBlogKeywordUrl,
+      naverBlogSearchUrl,
+      naverSmartblockSearchUrl: naverUnifiedMobileUrl,
+      naverSearchUrl: naverUnifiedMobileUrl,
       competitors,
       competitorAvg,
     };
@@ -394,7 +715,7 @@ export async function onRequest(context: { request: Request; env: Env }): Promis
         success: true,
         data: result,
       }),
-      { status: 200, headers: okCorsHeaders }
+      { status: 200, headers: allFailed ? baseCorsHeaders : okCorsHeaders }
     );
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : '알 수 없는 진단 오류';

@@ -129,6 +129,20 @@ export default function NaverPostDeepModal({
         detectedSection: rankRes.detectedSection,
         isIndexed: rankRes.isIndexed,
         indexedRank: rankRes.indexedRank,
+        unifiedExposed: rankRes.unifiedExposed,
+        mobileUnifiedExposed: rankRes.mobileUnifiedExposed,
+        mobileUnifiedRank: rankRes.mobileUnifiedRank,
+        mobileUnifiedSection: rankRes.mobileUnifiedSection,
+        pcUnifiedExposed: rankRes.pcUnifiedExposed,
+        pcUnifiedRank: rankRes.pcUnifiedRank,
+        pcUnifiedSection: rankRes.pcUnifiedSection,
+        blogTabRank: rankRes.blogTabRank,
+        hasAiBriefing: rankRes.hasAiBriefing,
+        hasSmartBlock: rankRes.hasSmartBlock,
+        serpBlocks: rankRes.serpBlocks,
+        naverUnifiedMobileUrl: rankRes.naverUnifiedMobileUrl,
+        naverUnifiedPcUrl: rankRes.naverUnifiedPcUrl,
+        naverBlogKeywordUrl: rankRes.naverBlogKeywordUrl,
         naverSearchUrl: rankRes.naverSearchUrl,
         naverBlogSearchUrl: rankRes.naverBlogSearchUrl,
         competitors: rankRes.competitors,
@@ -191,7 +205,7 @@ export default function NaverPostDeepModal({
 
           <div className="flex items-center gap-2 mb-2 flex-wrap">
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/20 text-yellow-200 text-xs font-black">
-              <Zap size={12} /> G-Inspect™ v2.0 실본문 딥-진단
+              <Zap size={12} /> G-Inspect™ v3.0 통합검색 · 실본문 딥-진단
             </span>
             {deepAudit && (
               <span className="px-2.5 py-0.5 rounded-full bg-emerald-400/25 text-emerald-100 text-xs font-black border border-emerald-300/30">
@@ -519,10 +533,103 @@ export default function NaverPostDeepModal({
                 <div className="py-12 text-center space-y-3">
                   <Loader2 size={30} className="animate-spin text-indigo-600 mx-auto" />
                   <div className="text-sm font-black text-slate-800">
-                    &lsquo;{customKeyword}&rsquo; 검색 상위 1~3위 경쟁글의 본문을 병렬 크롤링 중입니다...
+                    &lsquo;{customKeyword}&rsquo; 실제 통합검색 노출 검증 &amp; 상위 1~3위 경쟁글 크롤링 중입니다...
                   </div>
                 </div>
-              ) : competitorAvg && competitors.length > 0 ? (
+              ) : (
+                <>
+                  {/* 통합검색(모바일·PC) 실노출 & SERP 블록 구성 검증 카드 (v3.0) */}
+                  {post.naverRankStatus && post.naverRankStatus !== 'pending' && (
+                    <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200 space-y-3">
+                      <div className="flex items-center justify-between flex-wrap gap-2">
+                        <span className="text-xs font-black text-slate-900">
+                          🔍 실제 네이버 통합검색 노출 교차 검증 ({customKeyword || post.searchKeyword})
+                        </span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {(post.naverUnifiedMobileUrl || post.naverSearchUrl) && (
+                            <a
+                              href={post.naverUnifiedMobileUrl || post.naverSearchUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[10px] font-black px-2 py-1 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 inline-flex items-center gap-1"
+                            >
+                              📱 모바일 통검 확인 <ExternalLink size={10} />
+                            </a>
+                          )}
+                          {post.naverUnifiedPcUrl && (
+                            <a
+                              href={post.naverUnifiedPcUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[10px] font-black px-2 py-1 rounded-lg bg-blue-600 text-white hover:bg-blue-700 inline-flex items-center gap-1"
+                            >
+                              💻 PC 통검 확인 <ExternalLink size={10} />
+                            </a>
+                          )}
+                          {post.naverBlogKeywordUrl && (
+                            <a
+                              href={post.naverBlogKeywordUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[10px] font-black px-2 py-1 rounded-lg bg-white text-slate-700 border border-slate-200 hover:bg-slate-100 inline-flex items-center gap-1"
+                            >
+                              블로그탭 <ExternalLink size={10} />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                        <div className={`p-3 rounded-xl border ${post.mobileUnifiedExposed ? 'bg-emerald-50/70 border-emerald-200' : 'bg-white border-slate-200'}`}>
+                          <div className="text-[10px] font-bold text-slate-500">📱 모바일 통합검색</div>
+                          <div className={`text-sm font-black mt-0.5 ${post.mobileUnifiedExposed ? 'text-emerald-700' : 'text-slate-500'}`}>
+                            {post.mobileUnifiedExposed ? `${post.mobileUnifiedRank}위 노출` : '1페이지 미노출'}
+                          </div>
+                          {post.mobileUnifiedSection && (
+                            <div className="text-[10px] text-emerald-700 font-semibold mt-0.5 truncate">
+                              {post.mobileUnifiedSection}
+                            </div>
+                          )}
+                        </div>
+                        <div className={`p-3 rounded-xl border ${post.pcUnifiedExposed ? 'bg-blue-50/70 border-blue-200' : 'bg-white border-slate-200'}`}>
+                          <div className="text-[10px] font-bold text-slate-500">💻 PC 통합검색</div>
+                          <div className={`text-sm font-black mt-0.5 ${post.pcUnifiedExposed ? 'text-blue-700' : 'text-slate-500'}`}>
+                            {post.pcUnifiedExposed ? `${post.pcUnifiedRank}위 노출` : '1페이지 미노출'}
+                          </div>
+                          {post.pcUnifiedSection && (
+                            <div className="text-[10px] text-blue-700 font-semibold mt-0.5 truncate">
+                              {post.pcUnifiedSection}
+                            </div>
+                          )}
+                        </div>
+                        <div className="p-3 rounded-xl border bg-white border-slate-200">
+                          <div className="text-[10px] font-bold text-slate-500">📑 블로그탭 / 색인</div>
+                          <div className="text-sm font-black mt-0.5 text-slate-800">
+                            {post.blogTabRank != null ? `블로그탭 ${post.blogTabRank}위` : post.isIndexed ? '제목 색인 정상' : '미색인 의심'}
+                          </div>
+                          <div className="text-[10px] text-slate-500 font-semibold mt-0.5">
+                            {post.hasAiBriefing ? '✨ AI 브리핑 감지됨' : post.hasSmartBlock ? '🧩 스마트블록 키워드' : '일반 통합검색'}
+                          </div>
+                        </div>
+                      </div>
+
+                      {post.serpBlocks && post.serpBlocks.length > 0 && (
+                        <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                          <span className="text-[10px] font-black text-slate-500">현재 통검 블록 구성:</span>
+                          {post.serpBlocks.map((b, bIdx) => (
+                            <span
+                              key={bIdx}
+                              className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-700"
+                            >
+                              {b}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {competitorAvg && competitors.length > 0 ? (
                 <>
                   {/* 내 글 vs 1~3위 평균 스펙 격차 카드 */}
                   <div className="bg-gradient-to-br from-indigo-50 via-white to-purple-50 rounded-2xl p-4 border border-indigo-200 space-y-3">
@@ -648,6 +755,8 @@ export default function NaverPostDeepModal({
                 <div className="py-10 text-center text-xs text-slate-400 font-bold bg-slate-50 rounded-2xl border border-dashed border-slate-200">
                   상단 [상위 1~3위 실측 비교] 버튼을 눌러 현재 검색 결과 1~3위 글의 스펙을 불러오세요.
                 </div>
+              )}
+                </>
               )}
             </div>
           )}

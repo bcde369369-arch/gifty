@@ -213,6 +213,20 @@ export default function BlogAnalyticsLabPage() {
             detectedSection: rankResult.detectedSection,
             isIndexed: rankResult.isIndexed,
             indexedRank: rankResult.indexedRank,
+            unifiedExposed: rankResult.unifiedExposed,
+            mobileUnifiedExposed: rankResult.mobileUnifiedExposed,
+            mobileUnifiedRank: rankResult.mobileUnifiedRank,
+            mobileUnifiedSection: rankResult.mobileUnifiedSection,
+            pcUnifiedExposed: rankResult.pcUnifiedExposed,
+            pcUnifiedRank: rankResult.pcUnifiedRank,
+            pcUnifiedSection: rankResult.pcUnifiedSection,
+            blogTabRank: rankResult.blogTabRank,
+            hasAiBriefing: rankResult.hasAiBriefing,
+            hasSmartBlock: rankResult.hasSmartBlock,
+            serpBlocks: rankResult.serpBlocks,
+            naverUnifiedMobileUrl: rankResult.naverUnifiedMobileUrl,
+            naverUnifiedPcUrl: rankResult.naverUnifiedPcUrl,
+            naverBlogKeywordUrl: rankResult.naverBlogKeywordUrl,
             naverSearchUrl: rankResult.naverSearchUrl,
             naverBlogSearchUrl: rankResult.naverBlogSearchUrl,
           };
@@ -295,6 +309,20 @@ export default function BlogAnalyticsLabPage() {
                 detectedSection: rankResult.detectedSection,
                 isIndexed: rankResult.isIndexed,
                 indexedRank: rankResult.indexedRank,
+                unifiedExposed: rankResult.unifiedExposed,
+                mobileUnifiedExposed: rankResult.mobileUnifiedExposed,
+                mobileUnifiedRank: rankResult.mobileUnifiedRank,
+                mobileUnifiedSection: rankResult.mobileUnifiedSection,
+                pcUnifiedExposed: rankResult.pcUnifiedExposed,
+                pcUnifiedRank: rankResult.pcUnifiedRank,
+                pcUnifiedSection: rankResult.pcUnifiedSection,
+                blogTabRank: rankResult.blogTabRank,
+                hasAiBriefing: rankResult.hasAiBriefing,
+                hasSmartBlock: rankResult.hasSmartBlock,
+                serpBlocks: rankResult.serpBlocks,
+                naverUnifiedMobileUrl: rankResult.naverUnifiedMobileUrl,
+                naverUnifiedPcUrl: rankResult.naverUnifiedPcUrl,
+                naverBlogKeywordUrl: rankResult.naverBlogKeywordUrl,
                 naverSearchUrl: rankResult.naverSearchUrl,
                 naverBlogSearchUrl: rankResult.naverBlogSearchUrl,
               }
@@ -376,7 +404,7 @@ export default function BlogAnalyticsLabPage() {
             <Link href="/remove-bg" className="text-purple-600 hover:bg-purple-50 p-3 rounded-xl font-black">이미지 스튜디오 🎨</Link>
             <Link href="/neighbor" className="text-emerald-600 hover:bg-emerald-50 p-3 rounded-xl font-black">이웃 소통 지표 📊</Link>
             <Link href="/community" className="text-slate-700 hover:bg-slate-50 p-3 rounded-xl">커뮤니티 💬</Link>
-            <Link href="/experience-diary" className="text-blue-600 hover:bg-blue-50 p-3 rounded-xl">체험단 다이어리 📓</Link>
+            <Link href="/experience-diary" className="text-blue-600 hover:bg-blue-50 p-3 rounded-xl">체험단 매니저 📋</Link>
             <Link href="/sticker" className="text-pink-600 hover:bg-pink-50 p-3 rounded-xl">블로그 스티커 🎨</Link>
           </div>
         )}
@@ -848,14 +876,14 @@ export default function BlogAnalyticsLabPage() {
                           <div className="flex items-center gap-2 flex-wrap">
                             <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
                               <FileCheck size={20} className="text-indigo-600" />
-                              <span>실시간 네이버 색인 &amp; 스마트블록 현황판</span>
+                              <span>실시간 네이버 통합검색 실노출 현황판</span>
                             </h3>
                             <span className="text-[11px] font-black text-indigo-700 bg-indigo-50 px-2.5 py-0.5 rounded-full border border-indigo-200">
-                              4병렬 고속 엔진 · 총 {blogData.posts.length}편 대상
+                              G-Inspect™ v3.0 · 모바일+PC 통검 동시 검증
                             </span>
                           </div>
                           <p className="text-xs text-slate-500 mt-0.5">
-                            <strong>G-Inspect™ v2.0</strong>: 네이버 블로그탭 <strong>공식 색인</strong>과 모바일 <strong>스마트블록 순위</strong>를 4병렬로 고속 분리 진단하고, 직전 스냅샷 대비 등락을 추적합니다.
+                            <strong>G-Inspect™ v3.0</strong>: 실제 네이버 <strong>모바일·PC 통합검색(스마트블록·인기글·AI 브리핑)</strong> 노출 여부와 <strong>블로그탭·제목색인</strong>을 동시에 분리 검증합니다.
                           </p>
                         </div>
 
@@ -882,7 +910,7 @@ export default function BlogAnalyticsLabPage() {
                             </button>
                           )}
                           <span className="text-xs font-black text-emerald-600 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200">
-                            상위 노출 {blogData.tileStats.rank1 + blogData.tileStats.rank2_30} / {blogData.recent30Tiles.length}건
+                            통검 노출 {blogData.tileStats.rank1 + blogData.tileStats.rank2_30} / {blogData.recent30Tiles.length}건
                           </span>
                         </div>
                       </div>
@@ -921,13 +949,14 @@ export default function BlogAnalyticsLabPage() {
                             const isRankTop = status === 'rank2_5' || status === 'rank6_30' || status === 'rank2_30';
                             const isSmartblockMiss = status === 'smartblock_miss' || status === 'rank30plus';
                             const isTotalMissing = status === 'total_missing' || status === 'missing';
+                            const isCheckFailed = status === 'check_failed';
 
                             return (
                               <div
                                 key={idx}
                                 title={
                                   post
-                                    ? `#${idx + 1} [${post.searchKeyword || ''}]: ${post.rankText || '진단 대기'} (클릭 시 딥진단)`
+                                    ? `#${idx + 1} [${post.searchKeyword || ''}]: ${post.rankText || '진단 대기'}${post.diagnosticNote ? ` — ${post.diagnosticNote}` : ''} (클릭 시 딥진단)`
                                     : `#${idx + 1}`
                                 }
                                 onClick={() => post && setSelectedPost(post)}
@@ -940,12 +969,14 @@ export default function BlogAnalyticsLabPage() {
                                     ? 'bg-amber-400 text-amber-950 ring-1 ring-amber-300'
                                     : isTotalMissing
                                     ? 'bg-red-600 text-white'
+                                    : isCheckFailed
+                                    ? 'bg-slate-400 text-white'
                                     : 'bg-slate-200 text-slate-500 hover:bg-slate-300'
                                 }`}
                               >
                                 <span>{idx + 1}</span>
                                 <span className="text-[9px] opacity-90 leading-none">
-                                  {isRank1 ? '1위' : isRankTop ? '상위' : isSmartblockMiss ? '색인' : isTotalMissing ? '누락' : '대기'}
+                                  {isRank1 ? '1위' : isRankTop ? '통검' : isSmartblockMiss ? '탭만' : isTotalMissing ? '누락' : isCheckFailed ? '재시도' : '대기'}
                                 </span>
                               </div>
                             );
@@ -957,13 +988,13 @@ export default function BlogAnalyticsLabPage() {
                       <div className="flex flex-wrap items-center justify-between gap-3 text-xs pt-3 border-t border-slate-100">
                         <div className="flex items-center gap-4 flex-wrap">
                           <span className="flex items-center gap-1.5 font-bold text-slate-700">
-                            <span className="w-3 h-3 rounded bg-rose-500" /> 🥇 1위 ({blogData.tileStats.rank1})
+                            <span className="w-3 h-3 rounded bg-rose-500" /> 🥇 통검 1위 ({blogData.tileStats.rank1})
                           </span>
                           <span className="flex items-center gap-1.5 font-bold text-slate-700">
-                            <span className="w-3 h-3 rounded bg-emerald-500" /> 🏆 상위 ({blogData.tileStats.rank2_30})
+                            <span className="w-3 h-3 rounded bg-emerald-500" /> ✅ 통검 노출 ({blogData.tileStats.rank2_30})
                           </span>
                           <span className="flex items-center gap-1.5 font-bold text-amber-900">
-                            <span className="w-3 h-3 rounded bg-amber-400" /> 🟡 색인/순위밖 ({blogData.tileStats.smartblock_miss})
+                            <span className="w-3 h-3 rounded bg-amber-400" /> 🟡 통검 미노출/블로그탭 ({blogData.tileStats.smartblock_miss})
                           </span>
                           <span className="flex items-center gap-1.5 font-bold text-red-700">
                             <span className="w-3 h-3 rounded bg-red-600" /> 🔴 완전 누락 ({blogData.tileStats.total_missing})
@@ -1109,7 +1140,7 @@ export default function BlogAnalyticsLabPage() {
                               href="/experience-diary"
                               className="w-full py-2 bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-xs rounded-xl shadow-sm transition-colors flex items-center justify-center gap-1"
                             >
-                              체험단 다이어리 관리하기 &rarr;
+                              체험단 매니저 관리하기 &rarr;
                             </Link>
                           </div>
                         </div>
@@ -1141,8 +1172,8 @@ export default function BlogAnalyticsLabPage() {
                             <tr className="border-b border-slate-200 text-slate-400 font-bold bg-slate-50/70 text-[11px] sm:text-xs">
                               <th className="py-3 px-3 text-center">상태</th>
                               <th className="py-3 px-3">제목</th>
-                              <th className="py-3 px-3 text-center text-indigo-700 font-black min-w-[230px]">
-                                G-Inspect™ 네이버 색인 &amp; 스마트블록
+                              <th className="py-3 px-3 text-center text-indigo-700 font-black min-w-[260px]">
+                                G-Inspect™ v3.0 통합검색 실노출 (모바일·PC)
                               </th>
                               <th className="py-3 px-3 text-center">발행일</th>
                               <th className="py-3 px-3 text-right">글자수</th>
@@ -1179,8 +1210,15 @@ export default function BlogAnalyticsLabPage() {
                                     {post.title}
                                   </div>
                                   {post.detectedSection && (
-                                    <div className="text-[10px] font-bold text-indigo-600 mt-0.5">
-                                      📍 {post.detectedSection}
+                                    <div className="flex items-center gap-1 flex-wrap mt-0.5">
+                                      <span className="text-[10px] font-bold text-indigo-600">
+                                        📍 {post.detectedSection}
+                                      </span>
+                                      {post.hasAiBriefing && (
+                                        <span className="text-[9px] font-black px-1.5 py-0.2 rounded bg-purple-100 text-purple-700 border border-purple-200">
+                                          AI 브리핑
+                                        </span>
+                                      )}
                                     </div>
                                   )}
                                   {post.dwellWarning && !post.isRealMetrics && (
@@ -1208,6 +1246,8 @@ export default function BlogAnalyticsLabPage() {
                                             : post.naverRankStatus === 'total_missing' ||
                                               post.naverRankStatus === 'missing'
                                             ? 'bg-red-600 text-white'
+                                            : post.naverRankStatus === 'check_failed'
+                                            ? 'bg-slate-200 text-slate-700 border border-slate-300'
                                             : 'bg-slate-100 text-slate-600 border border-slate-200'
                                         }`}
                                       >
@@ -1232,6 +1272,37 @@ export default function BlogAnalyticsLabPage() {
                                         />
                                       </button>
                                     </div>
+
+                                    {/* 모바일·PC 통합검색 실노출 분리 뱃지 (v3.0) */}
+                                    {post.naverRankStatus &&
+                                      post.naverRankStatus !== 'pending' &&
+                                      post.naverRankStatus !== 'check_failed' && (
+                                        <div className="flex items-center gap-1 flex-wrap justify-center">
+                                          <span
+                                            className={`text-[9px] font-black px-1.5 py-0.5 rounded border ${
+                                              post.mobileUnifiedExposed
+                                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                : 'bg-slate-50 text-slate-400 border-slate-200'
+                                            }`}
+                                          >
+                                            📱 {post.mobileUnifiedExposed ? `통검 ${post.mobileUnifiedRank}위` : '미노출'}
+                                          </span>
+                                          <span
+                                            className={`text-[9px] font-black px-1.5 py-0.5 rounded border ${
+                                              post.pcUnifiedExposed
+                                                ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                                : 'bg-slate-50 text-slate-400 border-slate-200'
+                                            }`}
+                                          >
+                                            💻 {post.pcUnifiedExposed ? `통검 ${post.pcUnifiedRank}위` : '미노출'}
+                                          </span>
+                                          {post.blogTabRank != null && !post.unifiedExposed && (
+                                            <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                              탭 {post.blogTabRank}위
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
 
                                     {/* 스냅샷 대비 변동 Diff 배지 */}
                                     {post.rankDiff && post.rankDiff.changeType !== 'same' && (
@@ -1276,7 +1347,29 @@ export default function BlogAnalyticsLabPage() {
                                       </div>
                                     )}
 
-                                    <div className="flex items-center gap-2 pt-0.5">
+                                    <div className="flex items-center gap-1.5 pt-0.5 flex-wrap justify-center">
+                                      {(post.naverUnifiedMobileUrl || post.naverSearchUrl) && (
+                                        <a
+                                          href={post.naverUnifiedMobileUrl || post.naverSearchUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="text-[10px] text-indigo-700 bg-indigo-50 hover:bg-indigo-100 px-1.5 py-0.5 rounded flex items-center gap-0.5 border border-indigo-200 font-bold"
+                                        >
+                                          <span>📱모바일통검</span>
+                                          <ExternalLink size={9} />
+                                        </a>
+                                      )}
+                                      {post.naverUnifiedPcUrl && (
+                                        <a
+                                          href={post.naverUnifiedPcUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="text-[10px] text-blue-700 bg-blue-50 hover:bg-blue-100 px-1.5 py-0.5 rounded flex items-center gap-0.5 border border-blue-200 font-bold"
+                                        >
+                                          <span>💻PC통검</span>
+                                          <ExternalLink size={9} />
+                                        </a>
+                                      )}
                                       {post.naverBlogSearchUrl && (
                                         <a
                                           href={post.naverBlogSearchUrl}
@@ -1285,17 +1378,6 @@ export default function BlogAnalyticsLabPage() {
                                           className="text-[10px] text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-1.5 py-0.5 rounded flex items-center gap-0.5 border border-emerald-200 font-bold"
                                         >
                                           <span>제목색인</span>
-                                          <ExternalLink size={9} />
-                                        </a>
-                                      )}
-                                      {post.naverSearchUrl && (
-                                        <a
-                                          href={post.naverSearchUrl}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="text-[10px] text-indigo-700 bg-indigo-50 hover:bg-indigo-100 px-1.5 py-0.5 rounded flex items-center gap-0.5 border border-indigo-200 font-bold"
-                                        >
-                                          <span>스마트블록</span>
                                           <ExternalLink size={9} />
                                         </a>
                                       )}
