@@ -1,7 +1,7 @@
 /* eslint-disable */
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import Link from 'next/link';
 import {
   Sparkles,
@@ -51,6 +51,13 @@ export default function NaverPrePublishStudio() {
   const [plannedImages, setPlannedImages] = useState<number>(6);
   const [plannedGifs, setPlannedGifs] = useState<number>(0);
   const [plannedVideos, setPlannedVideos] = useState<number>(0);
+
+  // 체험단 매니저에서 넘어온 필수 키워드(?keyword=...) 자동 입력
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const kw = new URLSearchParams(window.location.search).get('keyword');
+    if (kw && kw.trim()) setKeyword(kw.trim().slice(0, 60));
+  }, []);
 
   const analysis = useMemo(
     () =>

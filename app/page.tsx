@@ -12,7 +12,57 @@ import { Sparkles, Video, Wand2, DownloadCloud, Menu, ExternalLink, X, AlertTria
 import { useSiteSettings } from '@/lib/settings';
 import CommunityPreview from '@/components/CommunityPreview';
 import ScreenCaptureModal from '@/components/ScreenCaptureModal';
+import BloggerWorkspaceStrip from '@/components/BloggerWorkspaceStrip';
+import JsonLd from '@/components/JsonLd';
+import { MICRO_TOOLS } from '@/lib/microToolsData';
 import { getRecordedVideo, clearRecordedVideo } from '@/lib/screenCapture';
+
+const HOME_SCHEMA = [
+  {
+    '@context': 'https://schema.org',
+    '@type': 'SoftwareApplication',
+    name: 'Gifty 무료 고화질 움짤(GIF) 변환기',
+    applicationCategory: 'MultimediaApplication',
+    operatingSystem: 'Web',
+    url: 'https://gifty.run',
+    inLanguage: 'ko-KR',
+    description:
+      '가입·설치 없이 브라우저에서 바로 동영상을 고화질 GIF·WebP로 변환하고 20MB 블로그 용량 최적화까지 지원하는 100% 무료 로컬 변환기.',
+    offers: { '@type': 'Offer', price: '0', priceCurrency: 'KRW' },
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'HowTo',
+    name: '누구나 1초 만에 만드는 초고화질 GIF 움짤 4단계 가이드',
+    step: [
+      { '@type': 'HowToStep', position: 1, name: '동영상 드래그 & 업로드', text: '스마트폰이나 PC의 MP4, MOV, WebM 영상을 업로드 영역에 끌어다 놓습니다.' },
+      { '@type': 'HowToStep', position: 2, name: '하이라이트 구간 선택', text: '양방향 슬라이더로 시선을 끄는 3~5초 핵심 구간을 지정합니다.' },
+      { '@type': 'HowToStep', position: 3, name: '목적별 최적화 프리셋 선택', text: '네이버 블로그(20MB), 커뮤니티(10MB), 카카오톡(5MB) 등 목적별 프리셋을 선택합니다.' },
+      { '@type': 'HowToStep', position: 4, name: '초고속 로컬 다운로드', text: 'WebAssembly 엔진으로 브라우저 내에서 256색 스마트 팔레트 GIF와 WebP를 즉시 저장합니다.' },
+    ],
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'FAQPage',
+    mainEntity: [
+      {
+        '@type': 'Question',
+        name: 'Gifty는 정말 평생 100% 무료인가요?',
+        acceptedAnswer: { '@type': 'Answer', text: '네, 회원가입이나 결제, 워터마크 없이 누구나 무제한으로 무료 이용할 수 있습니다.' },
+      },
+      {
+        '@type': 'Question',
+        name: '업로드한 영상이 외부 서버로 유출될 위험은 없나요?',
+        acceptedAnswer: { '@type': 'Answer', text: '없습니다. WebAssembly 기술로 사용자의 브라우저 메모리 안에서만 100% 로컬 처리되며 서버로 파일이 전송되지 않습니다.' },
+      },
+      {
+        '@type': 'Question',
+        name: '네이버 블로그에서 용량 초과가 뜰 땐 어떻게 하나요?',
+        acceptedAnswer: { '@type': 'Answer', text: '네이버 블로그는 20MB 제한이 있습니다. 스마트 20MB 자동 압축 옵션과 480px·10fps 블로그용 프리셋을 선택하시면 안전하게 업로드됩니다.' },
+      },
+    ],
+  },
+];
 
 export default function Home() {
   const [videoFile, setVideoFile] = useState<File | null>(null);
@@ -64,6 +114,7 @@ export default function Home() {
 
   return (
     <main className="min-h-screen bg-slate-50 font-sans text-slate-900 selection:bg-indigo-200">
+      <JsonLd data={HOME_SCHEMA} />
       <UpdateModal />
       
       {/* In-App Browser Warning Banner */}
@@ -118,16 +169,17 @@ export default function Home() {
               Gifty<span className="text-indigo-600">.</span>
             </span>
           </div>
-          <div className="hidden md:flex items-center gap-4 lg:gap-5 text-[13px] font-semibold text-slate-600">
+          <div className="hidden md:flex items-center gap-3.5 lg:gap-4 text-[13px] font-semibold text-slate-600">
             <a href="/" className="hover:text-indigo-600 transition-colors font-bold text-slate-900">움짤 변환</a>
+            <a href="/tools" className="hover:text-indigo-700 transition-colors text-indigo-600 font-extrabold">전용 툴 10종</a>
+            <a href="/workspace" className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 font-extrabold hover:bg-indigo-100 transition-colors">내 작업실</a>
             <a href="/neighbor" className="hover:text-emerald-700 transition-colors text-emerald-600 font-extrabold">이웃 소통 📊</a>
             <a href="/blog-lab" className="text-indigo-600 font-extrabold hover:text-indigo-700 transition-colors">블로그 연구소 🔬</a>
-            <a href="/experience-diary" className="text-blue-600 font-extrabold hover:text-blue-700 transition-colors">체험단 다이어리 📓</a>
-            <a href="/sticker" className="text-pink-600 font-extrabold hover:text-pink-700 transition-colors">스티커 제작 🎨</a>
-            <a href="/remove-bg" className="hover:text-purple-700 transition-colors text-purple-600 font-extrabold">AI 누끼따기 ✂️</a>
-            <a href="/guide" className="text-amber-700 font-extrabold hover:text-amber-800 transition-colors">꿀팁 가이드 📚</a>
-            <a href="/community" className="hover:text-indigo-600 transition-colors text-slate-600">커뮤니티 💬</a>
-            <a href="/about" className="hover:text-indigo-600 transition-colors text-slate-500">소개</a>
+            <a href="/experience-diary" className="text-blue-600 font-extrabold hover:text-blue-700 transition-colors">체험단 매니저 📋</a>
+            <a href="/sticker" className="text-pink-600 font-extrabold hover:text-pink-700 transition-colors">스티커 🎨</a>
+            <a href="/remove-bg" className="hover:text-purple-700 transition-colors text-purple-600 font-extrabold">AI 누끼 ✂️</a>
+            <a href="/guide" className="text-amber-700 font-extrabold hover:text-amber-800 transition-colors">가이드 📚</a>
+            <a href="/community" className="hover:text-indigo-600 transition-colors text-slate-600">커뮤니티</a>
           </div>
           <button 
             className="md:hidden text-slate-500 hover:text-slate-800"
@@ -141,6 +193,8 @@ export default function Home() {
         {isMobileMenuOpen && (
           <div className="md:hidden bg-white border-b border-slate-100 shadow-md w-full flex flex-col p-4 gap-2 text-sm font-bold absolute top-16 left-0">
             <a href="/" className="text-slate-700 hover:text-indigo-600 p-3 rounded-xl hover:bg-slate-50">홈</a>
+            <a href="/workspace" className="text-white bg-indigo-600 p-3 rounded-xl font-black">내 블로그 작업실 (대시보드) ⚡</a>
+            <a href="/tools" className="text-indigo-700 bg-indigo-50 p-3 rounded-xl font-black">목적별 전용 변환기 10종 🪄</a>
             <a href="/guide" className="text-indigo-600 bg-indigo-50 p-3 rounded-xl font-black">꿀팁 가이드 📚</a>
             <a href="/about" className="text-slate-700 hover:text-indigo-600 p-3 rounded-xl hover:bg-slate-50">서비스 소개 ℹ️</a>
             <a href="/blog-lab" className="text-indigo-600 bg-indigo-50 p-3 rounded-xl font-black flex items-center justify-between">
@@ -150,7 +204,7 @@ export default function Home() {
             <a href="/remove-bg" className="text-purple-600 hover:bg-purple-50 p-3 rounded-xl font-black">이미지 스튜디오 🎨</a>
             <a href="/neighbor" className="text-emerald-600 hover:bg-emerald-50 p-3 rounded-xl font-black">이웃 소통 지표 📊</a>
             <a href="/community" className="text-slate-700 hover:bg-slate-50 p-3 rounded-xl">커뮤니티 💬</a>
-            <a href="/experience-diary" className="text-blue-600 hover:bg-blue-50 p-3 rounded-xl">체험단 다이어리 📓</a>
+            <a href="/experience-diary" className="text-blue-600 hover:bg-blue-50 p-3 rounded-xl">체험단 매니저 📋</a>
             <a href="/sticker" className="text-pink-600 hover:bg-pink-50 p-3 rounded-xl">블로그 스티커 🎨</a>
           </div>
         )}
@@ -169,7 +223,7 @@ export default function Home() {
             🔬 블로그 연구소
           </a>
           <a href="/experience-diary" className="flex items-center justify-center gap-1 py-1.5 px-1 bg-blue-50 text-blue-800 font-extrabold text-[11.5px] rounded-xl border border-blue-200 shadow-sm active:scale-95 transition-transform">
-            📓 체험단 다이어리
+            📋 체험단 매니저
           </a>
           <a href="/sticker" className="flex items-center justify-center gap-1 py-1.5 px-1 bg-pink-50 text-pink-700 font-extrabold text-[11.5px] rounded-xl border border-pink-200 shadow-sm active:scale-95 transition-transform">
             🎨 스티커 제작
@@ -285,6 +339,9 @@ export default function Home() {
 
         </div>
       </section>
+
+      {/* 내 블로그 올인원 작업실 (통합 대시보드 스트립) */}
+      <BloggerWorkspaceStrip />
 
       {/* Features Grid */}
       <section id="features" className="bg-white border-t border-slate-200 py-24">
@@ -601,6 +658,37 @@ export default function Home() {
           </div>
         </div>
 
+        {/* 4.5. Dedicated Micro-Tools SEO Hub Grid */}
+        <div className="bg-white p-8 md:p-10 rounded-3xl border border-slate-200 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+            <div>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-indigo-50 text-indigo-700 text-xs font-bold rounded-full mb-2">
+                <Wand2 size={13} /> 목적별 원클릭 프리셋
+              </span>
+              <h2 className="text-2xl font-extrabold text-slate-900">🎯 상황별 전용 GIF·WebP 변환기 10종</h2>
+              <p className="text-xs text-slate-500 mt-1">포맷·플랫폼 용량 제한에 딱 맞춰 미리 세팅된 전용 변환기를 바로 실행하세요.</p>
+            </div>
+            <a href="/tools" className="text-xs font-bold text-indigo-600 hover:text-indigo-700 shrink-0">
+              전체 10종 보기 &rarr;
+            </a>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            {MICRO_TOOLS.map((t) => (
+              <a
+                key={t.slug}
+                href={`/tools/${t.slug}`}
+                className="p-3.5 rounded-2xl bg-slate-50 hover:bg-indigo-50/70 border border-slate-200/80 hover:border-indigo-300 transition-all group"
+              >
+                <div className="text-xl mb-1.5">{t.emoji}</div>
+                <p className="text-xs font-extrabold text-slate-900 group-hover:text-indigo-700 leading-snug">
+                  {t.shortName}
+                </p>
+                <p className="text-[10px] text-slate-500 mt-1 truncate">{t.preset.badgeLabel}</p>
+              </a>
+            ))}
+          </div>
+        </div>
+
         {/* 쿠팡 로켓배송 최저가 검색 & 100% 무료 유지 응원 카드 */}
         <div className="w-full max-w-4xl mx-auto pt-6">
           <CoupangSupportCard category="general" />
@@ -620,6 +708,8 @@ export default function Home() {
           </div>
           <div className="flex flex-wrap justify-center gap-6 mb-6 text-sm font-medium">
             <a href="/" className="hover:text-white transition-colors">홈</a>
+            <a href="/workspace" className="hover:text-white transition-colors text-indigo-300 font-bold">내 블로그 작업실</a>
+            <a href="/tools" className="hover:text-white transition-colors text-indigo-300 font-bold">전용 변환기 10종</a>
             <a href="/about" className="hover:text-white transition-colors text-indigo-400 font-bold">서비스 소개</a>
             <a href="/guide" className="hover:text-white transition-colors">움짤·블로그 꿀팁 가이드</a>
             <a href="/contact" className="hover:text-white transition-colors">문의하기</a>

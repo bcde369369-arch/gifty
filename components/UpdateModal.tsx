@@ -157,7 +157,7 @@ export default function UpdateModal() {
                 <ArrowRight size={14} className="text-amber-600 shrink-0 group-hover:translate-x-0.5 transition-transform" />
               </div>
               <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                리뷰노트·강남맛집·디너의여왕·레뷰 당첨 안내 카톡을 복사해서 붙여넣기만 하면 다이어리에 마감일과 일정이 1초 만에 등록됩니다.
+                리뷰노트·강남맛집·디너의여왕·레뷰 당첨 안내 카톡을 복사해서 붙여넣기만 하면 체험단 매니저에 마감일과 일정이 1초 만에 등록됩니다.
               </p>
             </div>
           </Link>

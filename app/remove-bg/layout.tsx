@@ -1,4 +1,17 @@
 import type { Metadata } from 'next';
+import JsonLd from '@/components/JsonLd';
+
+const SCHEMA = {
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareApplication',
+  name: 'Gifty AI 무료 누끼따기',
+  applicationCategory: 'MultimediaApplication',
+  operatingSystem: 'Web',
+  url: 'https://gifty.run/remove-bg',
+  inLanguage: 'ko-KR',
+  description: '화질 저하·유료 결제 없이 상품·음식·인물 사진 배경을 브라우저에서 1초 만에 투명 제거하는 무료 AI 누끼따기.',
+  offers: { '@type': 'Offer', price: '0', priceCurrency: 'KRW' },
+};
 
 export const metadata: Metadata = {
   title: 'AI 무료 누끼따기 (이미지 스튜디오) | Gifty',
@@ -21,5 +34,10 @@ export const metadata: Metadata = {
 };
 
 export default function RemoveBgLayout({ children }: { children: React.ReactNode }) {
-  return children;
+  return (
+    <>
+      <JsonLd data={SCHEMA} />
+      {children}
+    </>
+  );
 }

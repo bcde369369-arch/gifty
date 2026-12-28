@@ -120,8 +120,8 @@ export const TRACKED_PAGES: Omit<PageStatItem, 'todayViews' | 'totalViews' | 'to
   {
     id: 'diary',
     path: '/experience-diary',
-    name: '체험단 다이어리',
-    emoji: '📓',
+    name: '체험단 매니저',
+    emoji: '📋',
     color: 'from-blue-500 to-cyan-500',
     badgeBg: 'bg-blue-50 text-blue-700 border-blue-200',
   },

@@ -1,12 +1,16 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Sparkles, Calendar as CalendarIcon, Calculator, Link as LinkIcon, ArrowLeft, ArrowRight, Laptop, Plus, X, ChevronLeft, ChevronRight, Menu, Download, Upload, Share2, Copy, Image as ImageIcon, EyeOff, Eye, MessageSquareHeart, Zap, ClipboardPaste, CheckCircle2, Smartphone, RefreshCw, QrCode } from 'lucide-react';
+import { Sparkles, Calendar as CalendarIcon, Calculator, Link as LinkIcon, ArrowLeft, ArrowRight, Laptop, X, ChevronLeft, ChevronRight, Menu, Download, Upload, Share2, Copy, Image as ImageIcon, EyeOff, Eye, MessageSquareHeart, Zap, ClipboardPaste, CheckCircle2, Smartphone, RefreshCw, QrCode, ChevronDown, ChevronUp } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import CoupangBanner from '@/components/CoupangBanner';
 import CoupangSupportCard from '@/components/CoupangSupportCard';
 import SyncModal from '@/components/SyncModal';
+import ScheduleManagerView, { getEffectiveStatus } from '@/components/ScheduleManagerView';
+import LedgerManagerView from '@/components/LedgerManagerView';
+import ExperienceSitesView from '@/components/ExperienceSitesView';
+import QuickAuthModal, { AuthProviderStatus, QuickAuthUser } from '@/components/QuickAuthModal';
 import {
   getSavedSyncCode,
   saveSyncCode,
@@ -14,6 +18,8 @@ import {
   normalizeSyncCode,
   pushSchedulesToCloud,
   pullSchedulesFromCloud,
+  pushUserSchedulesToCloud,
+  pullUserSchedulesFromCloud,
   decompressSchedules,
 } from '@/lib/syncService';
 import { useSiteSettings } from '@/lib/settings';
@@ -26,6 +32,11 @@ import {
   getOffsetDateString,
   getThisSaturdayString,
   ParsedCampaign,
+  CampaignType,
+  CampaignStatus,
+  CAMPAIGN_TYPE_OPTIONS,
+  CAMPAIGN_STATUS_OPTIONS,
+  GUIDELINE_PRESETS,
 } from '@/lib/campaignParser';
 
 interface Schedule {
@@ -33,11 +44,21 @@ interface Schedule {
   title: string;
   platform?: string;      // 체험단 플랫폼/출처 (예: 레뷰, 리뷰노트 등 또는 '식비', '부수입' 등)
   visitDate: string;      // 방문일 또는 지출/수입 날짜
+  visitTime?: string;     // 방문 시간 (예: '18:30')
   deadlineDate: string;   // 마감일
   benefitAmount?: number; // 제공받은 혜택 (식사권/제품 등 - 생활비 방어)
   cashAmount?: number;    // 원고료/지원금 또는 부수입 (현금)
   extraExpense?: number;  // 추가 지출 또는 일상 지출 (현금)
-  isCompleted?: boolean;  // 리뷰 작성 완료 여부
+  isCompleted?: boolean;  // 리뷰 작성 완료 여부 (하위 호환 유지)
+  isCashPaid?: boolean;   // 원고료/지원금 입금 완료 여부 (false = 입금대기)
+  status?: CampaignStatus; // 4단계 진행 상태 (pending / scheduled / visited / completed)
+  campaignType?: CampaignType; // 캠페인 유형 (visit / delivery / press / sns)
+  location?: string;      // 매장 주소 / 위치
+  keywords?: string;      // 필수 키워드 (쉼표 구분)
+  guidelines?: string[];  // 선택된 가이드라인 체크항목 ID
+  completedGuidelines?: string[]; // 체크 완료된 가이드라인 ID
+  memo?: string;          // 캠페인 메모 / 조건 요약
+  reviewUrl?: string;     // 작성 완료한 리뷰 URL
   entryType?: 'campaign' | 'expense' | 'income'; // 항목 유형 (기본값: 'campaign')
   category?: string;      // 카테고리 라벨
 }
@@ -117,6 +138,14 @@ function getDDayInfo(deadlineDate: string, isCompleted?: boolean) {
   };
 }
 
+/** 자동등록 시 진행 단계 결정: 기자단·SNS는 예약 개념이 없어 바로 '작성 예정(scheduled)' */
+function resolveImportStatus(item: ParsedCampaign): CampaignStatus {
+  const type = item.campaignType || 'visit';
+  if (type === 'press' || type === 'sns') return 'scheduled';
+  // 미리보기에서 방문일을 직접 입력/삭제하면 즉시 반영되도록 visitDate 기준으로 판별
+  return item.visitDate ? 'scheduled' : 'pending';
+}
+
 const POPULAR_PLATFORMS = ['리뷰노트', '강남맛집', '디너의여왕', '레뷰', '포포몬', '슈퍼멤버스', '미블', '포블로그', '서울오빠', '인스타협찬', '기타'];
 
 export default function ExperienceDiary() {
@@ -137,15 +166,24 @@ export default function ExperienceDiary() {
   const [customPlatform, setCustomPlatform] = useState('');
   const [isCustomPlatform, setIsCustomPlatform] = useState(false);
   const [newVisitDate, setNewVisitDate] = useState('');
+  const [newVisitTime, setNewVisitTime] = useState('');
   const [newDeadlineDate, setNewDeadlineDate] = useState('');
   const [newBenefit, setNewBenefit] = useState('');
   const [newCash, setNewCash] = useState('');
   const [newExpense, setNewExpense] = useState('');
+  const [newCampaignType, setNewCampaignType] = useState<CampaignType>('visit');
+  const [newStatus, setNewStatus] = useState<CampaignStatus>('scheduled');
+  const [newLocation, setNewLocation] = useState('');
+  const [newKeywords, setNewKeywords] = useState('');
+  const [newGuidelines, setNewGuidelines] = useState<string[]>([]);
+  const [newCompletedGuidelines, setNewCompletedGuidelines] = useState<string[]>([]);
+  const [newMemo, setNewMemo] = useState('');
+  const [newReviewUrl, setNewReviewUrl] = useState('');
+  const [showDetailFields, setShowDetailFields] = useState(false);
 
   const [currentMonth, setCurrentMonth] = useState(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [selectedPlatformFilter, setSelectedPlatformFilter] = useState<string | null>(null);
-  const [calendarFilter, setCalendarFilter] = useState<'all' | 'uncompleted' | 'deadline'>('all');
 
   // ⚡ 리뷰노트/카톡 당첨 1초 자동등록 모달 상태
   const [isAutoImportModalOpen, setIsAutoImportModalOpen] = useState(false);
@@ -160,19 +198,104 @@ export default function ExperienceDiary() {
   const isInitialLoadedRef = useRef(false);
   const lastLocalUpdateRef = useRef<number>(0);
 
+  // ⚡ 카카오/구글 1초 로그인 상태
+  const [authUser, setAuthUser] = useState<QuickAuthUser | null>(null);
+  const [authProviders, setAuthProviders] = useState<AuthProviderStatus>({ kakao: false, google: false });
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [authBannerDismissed, setAuthBannerDismissed] = useState(false);
+  const [authToast, setAuthToast] = useState('');
+
   // 삭제 확인 커스텀 모달 상태 (브라우저 confirm 차단 및 인앱 브라우저 호환)
   const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<Schedule | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // 일정(schedules) 변경 시 연동 코드가 있으면 클라우드에 실시간 자동 동기화
+  // 일정(schedules) 변경 시 연동 코드 또는 1초 로그인 계정이 있으면 클라우드에 실시간 자동 동기화
   useEffect(() => {
     if (!isInitialLoadedRef.current) return;
     const syncCode = getSavedSyncCode();
     if (syncCode) {
       pushSchedulesToCloud(schedules, syncCode).catch(() => {});
     }
-  }, [schedules]);
+    if (authUser?.uid) {
+      pushUserSchedulesToCloud(schedules, authUser.uid).catch(() => {});
+    }
+  }, [schedules, authUser]);
+
+  // 1초 로그인(카카오/구글) 세션 확인 및 게스트 데이터 자동 병합
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const authSuccess = params.get('authSuccess');
+    const authError = params.get('authError');
+
+    if (authSuccess) {
+      setAuthToast(
+        authSuccess === 'kakao'
+          ? '🎉 카카오 1초 로그인 완료! 내 일정·가계부가 클라우드에 안전하게 연동되었습니다.'
+          : '🎉 구글 1초 로그인 완료! 내 일정·가계부가 클라우드에 안전하게 연동되었습니다.'
+      );
+      setTimeout(() => setAuthToast(''), 5000);
+      window.history.replaceState({}, '', '/experience-diary');
+    } else if (authError) {
+      if (authError === 'kakao_not_configured' || authError === 'google_not_configured') {
+        setAuthToast('⚠️ 소셜 로그인 키가 아직 Cloudflare 환경변수에 설정되지 않았습니다.');
+      } else {
+        setAuthToast('로그인이 취소되었거나 실패했습니다. 다시 시도해 주세요.');
+      }
+      setTimeout(() => setAuthToast(''), 4500);
+      window.history.replaceState({}, '', '/experience-diary');
+    }
+
+    fetch('/api/auth/status', { credentials: 'include', cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(async (data) => {
+        if (!data) return;
+        if (data.providers) setAuthProviders(data.providers);
+        if (data.user && data.user.uid) {
+          const loggedInUser = data.user as QuickAuthUser;
+          setAuthUser(loggedInUser);
+          const cloudRes = await pullUserSchedulesFromCloud<Schedule[]>(loggedInUser.uid);
+          if (cloudRes.success && Array.isArray(cloudRes.data)) {
+            let localItems: Schedule[] = [];
+            try {
+              const saved = localStorage.getItem('gifty_schedules');
+              if (saved) localItems = JSON.parse(saved);
+            } catch {
+              localItems = [];
+            }
+            const cloudItems = cloudRes.data;
+            const mergedMap = new Map<string, Schedule>();
+            cloudItems.forEach((item) => mergedMap.set(String(item.id), item));
+            localItems.forEach((item) => {
+              if (!mergedMap.has(String(item.id))) {
+                mergedMap.set(String(item.id), item);
+              }
+            });
+            const merged = Array.from(mergedMap.values());
+            if (merged.length > 0) {
+              setSchedules(merged);
+              localStorage.setItem('gifty_schedules', JSON.stringify(merged));
+              if (merged.length !== cloudItems.length) {
+                pushUserSchedulesToCloud(merged, loggedInUser.uid).catch(() => {});
+              }
+            }
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleLogoutAuth = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+    } catch {
+      // ignore
+    }
+    setAuthUser(null);
+    setAuthToast('로그아웃되었습니다. 이 기기의 데이터는 그대로 유지됩니다.');
+    setTimeout(() => setAuthToast(''), 3500);
+  };
 
   useEffect(() => {
     let localList: Schedule[] = [];
@@ -193,6 +316,7 @@ export default function ExperienceDiary() {
       const params = new URLSearchParams(window.location.search);
       const urlSyncCode = params.get('syncCode');
       const urlSyncData = params.get('syncData');
+      const urlSyncPartial = params.get('syncPartial') === '1';
 
       if (urlSyncCode && normalizeSyncCode(urlSyncCode).length === 6) {
         const norm = normalizeSyncCode(urlSyncCode);
@@ -200,8 +324,9 @@ export default function ExperienceDiary() {
         setActiveSyncCode(norm);
         isInitialLoadedRef.current = true;
 
-        // A. QR 코드 URL에 압축 일정이 직접 실려있는 경우 -> 외부 서버 없이 0초 만에 100% 즉시 복원
-        if (urlSyncData) {
+        // A. QR 코드 URL에 전체 일정이 압축돼 실려있는 경우 -> 외부 서버 없이 0초 만에 100% 즉시 복원
+        //    (일부만 담긴 QR은 클라우드 원본을 덮어쓰지 않도록 클라우드 우선 조회 후 실패 시에만 사용)
+        if (urlSyncData && !urlSyncPartial) {
           const directRestored = decompressSchedules(urlSyncData);
           if (directRestored && Array.isArray(directRestored) && directRestored.length > 0) {
             setSchedules(directRestored as Schedule[]);
@@ -221,7 +346,14 @@ export default function ExperienceDiary() {
             localStorage.setItem('gifty_schedules', JSON.stringify(res.data));
             alert(`🎉 PC와 스마트폰이 성공적으로 연동되었습니다! (코드: ${formatSyncCode(norm)})\n클라우드의 최신 일정 ${res.data.length}건을 동기화했습니다.`);
           } else {
-            alert(`연동 코드(${formatSyncCode(norm)})가 설정되었습니다. 이제 PC와 모바일이 실시간으로 동기화됩니다.`);
+            const partialRestored = urlSyncData ? decompressSchedules(urlSyncData) : null;
+            if (partialRestored && Array.isArray(partialRestored) && partialRestored.length > 0) {
+              setSchedules(partialRestored as Schedule[]);
+              localStorage.setItem('gifty_schedules', JSON.stringify(partialRestored));
+              alert(`연동 코드(${formatSyncCode(norm)})가 설정되었습니다.\nQR에 담긴 우선 일정 ${partialRestored.length}건을 가져왔습니다. 나머지는 PC에서 [클라우드에 올리기] 후 동기화해 주세요.`);
+            } else {
+              alert(`연동 코드(${formatSyncCode(norm)})가 설정되었습니다. 이제 PC와 모바일이 실시간으로 동기화됩니다.`);
+            }
           }
         });
         window.history.replaceState({}, '', '/experience-diary');
@@ -348,10 +480,19 @@ export default function ExperienceDiary() {
       setCustomPlatform('');
       setIsCustomPlatform(false);
     }
-    if (parsed.visitDate) setNewVisitDate(parsed.visitDate);
+    setNewVisitDate(parsed.visitDate || '');
+    setNewStatus(resolveImportStatus(parsed));
+    if (parsed.visitTime) setNewVisitTime(parsed.visitTime);
     if (parsed.deadlineDate) setNewDeadlineDate(parsed.deadlineDate);
     if (parsed.benefitAmount > 0) setNewBenefit(String(parsed.benefitAmount));
     if (parsed.cashAmount > 0) setNewCash(String(parsed.cashAmount));
+    if (parsed.campaignType) setNewCampaignType(parsed.campaignType);
+    if (parsed.location) setNewLocation(parsed.location);
+    if (parsed.keywords) setNewKeywords(parsed.keywords);
+    if (parsed.guidelines && parsed.guidelines.length > 0) {
+      setNewGuidelines(parsed.guidelines);
+      setShowDetailFields(true);
+    }
   };
 
   // 플랫폼별 알림톡 샘플 예시 채우기
@@ -366,26 +507,40 @@ export default function ExperienceDiary() {
       return;
     }
 
+    lastLocalUpdateRef.current = Date.now();
     const nowTs = Date.now();
     const newItems: Schedule[] = parsedPreviewList.map((item, idx) => ({
       id: `${nowTs}_${idx}`,
       title: item.title,
+      entryType: 'campaign',
       platform: item.platform || '리뷰노트',
       visitDate: item.visitDate || '',
+      visitTime: item.visitTime || undefined,
       deadlineDate: item.deadlineDate,
       benefitAmount: item.benefitAmount || 0,
       cashAmount: item.cashAmount || 0,
       extraExpense: 0,
+      campaignType: item.campaignType || 'visit',
+      status: resolveImportStatus(item),
+      isCompleted: false,
+      location: item.location || undefined,
+      keywords: item.keywords || undefined,
+      guidelines: item.guidelines && item.guidelines.length > 0 ? item.guidelines : undefined,
+      completedGuidelines: [],
     }));
 
     const updated = [...newItems, ...schedules];
     setSchedules(updated);
     localStorage.setItem('gifty_schedules', JSON.stringify(updated));
+    const syncCode = getSavedSyncCode();
+    if (syncCode) {
+      pushSchedulesToCloud(updated, syncCode).catch(() => {});
+    }
 
     setAutoImportText('');
     setParsedPreviewList([]);
     setIsAutoImportModalOpen(false);
-    alert(`🎉 총 ${newItems.length}건의 체험단 당첨 내역이 다이어리와 가계부에 자동 등록되었습니다!`);
+    alert(`🎉 총 ${newItems.length}건의 체험단 당첨 내역이 체험단 매니저와 가계부에 자동 등록되었습니다!`);
   };
 
   // 1. 데이터 백업 (JSON 파일 다운로드)
@@ -445,9 +600,12 @@ export default function ExperienceDiary() {
     e.target.value = '';
   };
 
-  const openAddModal = (typeOrEvent?: 'campaign' | 'expense' | 'income' | React.MouseEvent) => {
+  const openAddModal = (
+    typeOrEvent?: 'campaign' | 'expense' | 'income' | React.MouseEvent,
+    presetDate?: string
+  ) => {
     const type = (typeof typeOrEvent === 'string' ? typeOrEvent : 'campaign') as 'campaign' | 'expense' | 'income';
-    const defaultStart = selectedDate || toDateInputString(new Date());
+    const defaultStart = presetDate || selectedDate || toDateInputString(new Date());
     setEditingId(null);
     setEntryType(type);
     setNewCategory(type === 'expense' ? 'food' : type === 'income' ? 'ad' : '');
@@ -456,10 +614,20 @@ export default function ExperienceDiary() {
     setCustomPlatform('');
     setIsCustomPlatform(false);
     setNewVisitDate(defaultStart);
+    setNewVisitTime('');
     setNewDeadlineDate(getOffsetDateString(10, defaultStart));
     setNewBenefit('');
     setNewCash('');
     setNewExpense('');
+    setNewCampaignType('visit');
+    setNewStatus('scheduled');
+    setNewLocation('');
+    setNewKeywords('');
+    setNewGuidelines([]);
+    setNewCompletedGuidelines([]);
+    setNewMemo('');
+    setNewReviewUrl('');
+    setShowDetailFields(false);
     setIsModalOpen(true);
   };
 
@@ -480,10 +648,28 @@ export default function ExperienceDiary() {
       setIsCustomPlatform(false);
     }
     setNewVisitDate(schedule.visitDate || '');
+    setNewVisitTime(schedule.visitTime || '');
     setNewDeadlineDate(schedule.deadlineDate || '');
     setNewBenefit(schedule.benefitAmount ? String(schedule.benefitAmount) : '');
     setNewCash(schedule.cashAmount ? String(schedule.cashAmount) : '');
     setNewExpense(schedule.extraExpense ? String(schedule.extraExpense) : '');
+    setNewCampaignType(schedule.campaignType || 'visit');
+    setNewStatus(getEffectiveStatus(schedule));
+    setNewLocation(schedule.location || '');
+    setNewKeywords(schedule.keywords || '');
+    setNewGuidelines(schedule.guidelines || []);
+    setNewCompletedGuidelines(schedule.completedGuidelines || []);
+    setNewMemo(schedule.memo || '');
+    setNewReviewUrl(schedule.reviewUrl || '');
+    setShowDetailFields(
+      Boolean(
+        schedule.location ||
+          schedule.keywords ||
+          (schedule.guidelines && schedule.guidelines.length > 0) ||
+          schedule.memo ||
+          schedule.reviewUrl
+      )
+    );
     setIsModalOpen(true);
   };
 
@@ -597,38 +783,47 @@ export default function ExperienceDiary() {
       return;
     }
 
-    // 3) 기존 체험단 캠페인 저장
+    // 3) 체험단 캠페인 저장
     if (!newTitle || !newDeadlineDate) return alert('캠페인 이름과 포스팅 마감일은 필수입니다!');
 
     const benefitAmount = newBenefit ? parseInt(String(newBenefit).replace(/,/g, ''), 10) : 0;
     const cashAmount = newCash ? parseInt(String(newCash).replace(/,/g, ''), 10) : 0;
     const extraExpense = newExpense ? parseInt(String(newExpense).replace(/,/g, ''), 10) : 0;
     const platformToSave = isCustomPlatform ? customPlatform.trim() : newPlatform.trim();
+    const statusToSave: CampaignStatus = newStatus || 'scheduled';
+    const isCompletedToSave = statusToSave === 'completed';
+
+    const campaignFields = {
+      title: newTitle.trim(),
+      entryType: 'campaign' as const,
+      platform: platformToSave || undefined,
+      visitDate: newVisitDate,
+      visitTime: newVisitTime.trim() || undefined,
+      deadlineDate: newDeadlineDate,
+      benefitAmount,
+      cashAmount,
+      extraExpense,
+      campaignType: newCampaignType,
+      status: statusToSave,
+      isCompleted: isCompletedToSave,
+      location: newLocation.trim() || undefined,
+      keywords: newKeywords.trim() || undefined,
+      guidelines: newGuidelines.length > 0 ? newGuidelines : undefined,
+      completedGuidelines: newCompletedGuidelines.filter((g) => newGuidelines.includes(g)),
+      memo: newMemo.trim() || undefined,
+      reviewUrl: newReviewUrl.trim() || undefined,
+    };
 
     let updated: Schedule[];
     if (editingId) {
       updated = schedules.map((s): Schedule => String(s.id) === String(editingId) ? {
         ...s,
-        title: newTitle,
-        entryType: 'campaign',
-        platform: platformToSave || undefined,
-        visitDate: newVisitDate,
-        deadlineDate: newDeadlineDate,
-        benefitAmount,
-        cashAmount,
-        extraExpense
+        ...campaignFields,
       } : s);
     } else {
       const newSchedule: Schedule = {
         id: Date.now().toString(),
-        title: newTitle,
-        entryType: 'campaign',
-        platform: platformToSave || undefined,
-        visitDate: newVisitDate,
-        deadlineDate: newDeadlineDate,
-        benefitAmount,
-        cashAmount,
-        extraExpense,
+        ...campaignFields,
       };
       updated = [newSchedule, ...schedules];
     }
@@ -647,10 +842,20 @@ export default function ExperienceDiary() {
     setCustomPlatform('');
     setIsCustomPlatform(false);
     setNewVisitDate('');
+    setNewVisitTime('');
     setNewDeadlineDate('');
     setNewBenefit('');
     setNewCash('');
     setNewExpense('');
+    setNewCampaignType('visit');
+    setNewStatus('scheduled');
+    setNewLocation('');
+    setNewKeywords('');
+    setNewGuidelines([]);
+    setNewCompletedGuidelines([]);
+    setNewMemo('');
+    setNewReviewUrl('');
+    setShowDetailFields(false);
     setIsModalOpen(false);
   };
 
@@ -681,65 +886,94 @@ export default function ExperienceDiary() {
     }
   };
 
-  // 리뷰 작성 완료 / 미완료 원클릭 토글
-  const handleToggleComplete = (id: string) => {
+  // 4단계 진행 상태 원클릭 변경 (예약전 → 방문예정 → 리뷰대기 → 완료)
+  const handleChangeStatus = (id: string, nextStatus: CampaignStatus) => {
+    lastLocalUpdateRef.current = Date.now();
     const updated = schedules.map((s) =>
-      s.id === id ? { ...s, isCompleted: !s.isCompleted } : s
+      s.id === id
+        ? { ...s, status: nextStatus, isCompleted: nextStatus === 'completed' }
+        : s
     );
     setSchedules(updated);
     localStorage.setItem('gifty_schedules', JSON.stringify(updated));
+    const syncCode = getSavedSyncCode();
+    if (syncCode) {
+      pushSchedulesToCloud(updated, syncCode).catch(() => {});
+    }
   };
 
-  // 캘린더 로직
+  // 카드에서 가이드라인 체크항목 원클릭 토글
+  const handleToggleGuidelineCheck = (scheduleId: string, guidelineId: string) => {
+    lastLocalUpdateRef.current = Date.now();
+    const updated = schedules.map((s) => {
+      if (s.id !== scheduleId) return s;
+      const done = s.completedGuidelines || [];
+      const nextDone = done.includes(guidelineId)
+        ? done.filter((g) => g !== guidelineId)
+        : [...done, guidelineId];
+      return { ...s, completedGuidelines: nextDone };
+    });
+    setSchedules(updated);
+    localStorage.setItem('gifty_schedules', JSON.stringify(updated));
+    const syncCode = getSavedSyncCode();
+    if (syncCode) {
+      pushSchedulesToCloud(updated, syncCode).catch(() => {});
+    }
+  };
+
+  // 원고료/지원금 입금대기 ↔ 입금완료 원클릭 토글
+  const handleToggleCashPaid = (id: string) => {
+    lastLocalUpdateRef.current = Date.now();
+    const updated = schedules.map((s) =>
+      String(s.id) === String(id)
+        ? { ...s, isCashPaid: s.isCashPaid === false ? true : false }
+        : s
+    );
+    setSchedules(updated);
+    localStorage.setItem('gifty_schedules', JSON.stringify(updated));
+    const syncCode = getSavedSyncCode();
+    if (syncCode) {
+      pushSchedulesToCloud(updated, syncCode).catch(() => {});
+    }
+  };
+
+  // 1초 빠른 일상 지출 기록
+  const handleQuickAddExpense = (title: string, amount: number, category: string, dateStr?: string) => {
+    lastLocalUpdateRef.current = Date.now();
+    const targetDate = dateStr || toDateInputString(new Date());
+    const catObj = EXPENSE_CATEGORIES.find((c) => c.id === category);
+    const newItem: Schedule = {
+      id: Date.now().toString(),
+      title,
+      entryType: 'expense',
+      category,
+      platform: catObj ? catObj.label : '기타 지출',
+      visitDate: targetDate,
+      deadlineDate: targetDate,
+      benefitAmount: 0,
+      cashAmount: 0,
+      extraExpense: amount,
+      isCompleted: true,
+    };
+    const updated = [newItem, ...schedules];
+    setSchedules(updated);
+    localStorage.setItem('gifty_schedules', JSON.stringify(updated));
+    const syncCode = getSavedSyncCode();
+    if (syncCode) {
+      pushSchedulesToCloud(updated, syncCode).catch(() => {});
+    }
+  };
+
+  // 월 네비게이션 (가계부 탭 & 달력 공용)
   const year = currentMonth.getFullYear();
   const month = currentMonth.getMonth();
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const firstDay = new Date(year, month, 1).getDay();
-  
-  const days = [];
-  for (let i = 0; i < firstDay; i++) {
-    days.push(null);
-  }
-  for (let i = 1; i <= daysInMonth; i++) {
-    days.push(new Date(year, month, i));
-  }
-
   const prevMonth = () => setCurrentMonth(new Date(year, month - 1, 1));
   const nextMonth = () => setCurrentMonth(new Date(year, month + 1, 1));
 
-  const formatDateString = (d: Date) => {
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  };
-
-  // 달력 및 목록 필터 적용
-  const baseCalendarSchedules = schedules.filter((s) => {
-    if (calendarFilter === 'uncompleted') return !s.isCompleted;
-    return true;
-  });
-
-  const filteredSchedules = (
-    selectedDate
-      ? baseCalendarSchedules.filter((s) =>
-          calendarFilter === 'deadline'
-            ? s.deadlineDate === selectedDate
-            : s.visitDate === selectedDate || s.deadlineDate === selectedDate
-        )
-      : baseCalendarSchedules
-  ).sort((a, b) => {
-    if (Boolean(a.isCompleted) !== Boolean(b.isCompleted)) {
-      return a.isCompleted ? 1 : -1;
-    }
-    return a.deadlineDate.localeCompare(b.deadlineDate);
-  });
-
-  // 3일 이내 마감 임박 미완료 캠페인 브리핑 목록
-  const urgentSchedules = schedules
-    .filter((s) => {
-      if (s.isCompleted) return false;
-      const info = getDDayInfo(s.deadlineDate, false);
-      return info.daysLeft >= 0 && info.daysLeft <= 3;
-    })
-    .sort((a, b) => a.deadlineDate.localeCompare(b.deadlineDate));
+  // 상단 히어로 요약용 진행중 / 완료 건수
+  const campaignOnlySchedules = schedules.filter((s) => (s.entryType || 'campaign') === 'campaign');
+  const activeCampaignCount = campaignOnlySchedules.filter((s) => getEffectiveStatus(s) !== 'completed').length;
+  const completedCampaignCount = campaignOnlySchedules.filter((s) => getEffectiveStatus(s) === 'completed').length;
 
   // 금액 계산 (전체 일정 기준 - 상단 요약용)
   const totalBenefit = schedules.reduce((acc, cur) => acc + (cur.benefitAmount || 0), 0);
@@ -838,7 +1072,7 @@ export default function ExperienceDiary() {
           : `-${Math.abs(monthlyNetProfit).toLocaleString()}원`
       }`,
       ``,
-      `📓 블로거 무료 체험단 가계부 & 움짤 제작 👉 https://gifty.run/experience-diary`,
+      `📋 블로거 무료 체험단 매니저 & 움짤 제작 👉 https://gifty.run/experience-diary`,
     ];
     return lines.join('\n');
   }, [
@@ -1056,7 +1290,7 @@ export default function ExperienceDiary() {
     ctx.fillStyle = textSecondary;
     ctx.font = 'bold 24px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('🪄 블로거 필수 움짤 변환기 & 체험단 다이어리  •  gifty.run', 540, cardY + cardH - 35);
+    ctx.fillText('🪄 블로거 필수 움짤 변환기 & 체험단 매니저  •  gifty.run', 540, cardY + cardH - 35);
 
     setShareCardUrl(canvas.toDataURL('image/png'));
   }, [
@@ -1172,7 +1406,7 @@ export default function ExperienceDiary() {
     </tbody>
   </table>
   <p style="margin:14px 0 0 0;text-align:center;font-size:12px;color:#64748b;">
-    이 정산표는 블로거 필수 도구 <a href="https://gifty.run/experience-diary" target="_blank" style="color:#4f46e5;font-weight:bold;text-decoration:underline;">Gifty 체험단 다이어리</a>에서 자동 계산되었습니다.
+    이 정산표는 블로거 필수 도구 <a href="https://gifty.run/experience-diary" target="_blank" style="color:#4f46e5;font-weight:bold;text-decoration:underline;">Gifty 체험단 매니저</a>에서 자동 계산되었습니다.
   </p>
 </div>`;
 
@@ -1220,7 +1454,7 @@ export default function ExperienceDiary() {
             </Link>
             <div className="flex items-center gap-2">
               <span className="text-xl font-bold tracking-tight text-slate-800">
-                체험단 다이어리 📓
+                체험단 매니저 📋
               </span>
             </div>
           </div>
@@ -1229,16 +1463,47 @@ export default function ExperienceDiary() {
             <a href="/blog-lab" className="hover:text-indigo-600 transition-colors text-indigo-600 font-extrabold flex items-center gap-1">연구소(SEO) 🔬</a>
             <a href="/neighbor" className="hover:text-emerald-700 transition-colors text-emerald-600 font-extrabold flex items-center gap-1">이웃 소통 지표 📊</a>
             <a href="/community" className="hover:text-indigo-600 transition-colors text-slate-600 flex items-center gap-1">커뮤니티 💬</a>
-            <a href="/experience-diary" className="hover:text-indigo-600 transition-colors text-blue-600">체험단 다이어리 📓</a>
+            <a href="/experience-diary" className="hover:text-indigo-600 transition-colors text-blue-600 font-extrabold">체험단 매니저 📋</a>
             <a href="/sticker" className="hover:text-pink-700 transition-colors text-pink-600 font-extrabold">블로그 스티커 🎨</a>
             <a href="/remove-bg" className="hover:text-indigo-600 transition-colors text-purple-600 font-extrabold">이미지 스튜디오 🎨</a>
           </div>
-          <button 
-            className="md:hidden text-slate-500 hover:text-slate-800"
-            onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-          >
-            {isMobileMenuOpen ? <X size={24} /> : <Menu size={24} />}
-          </button>
+          <div className="flex items-center gap-2">
+            {/* ⚡ 카카오·구글 1초 로그인 버튼 / 프로필 */}
+            <button
+              type="button"
+              onClick={() => setIsAuthModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold transition active:scale-95 shadow-2xs ${
+                authUser
+                  ? 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200'
+                  : 'bg-[#FEE500] hover:bg-[#F6DC00] text-[#191919] border border-amber-300/70'
+              }`}
+            >
+              {authUser ? (
+                <>
+                  {authUser.avatar ? (
+                    <img src={authUser.avatar} alt="" className="w-4 h-4 rounded-full object-cover" />
+                  ) : (
+                    <span className="w-4 h-4 rounded-full bg-indigo-600 text-white text-[10px] flex items-center justify-center">
+                      {authUser.name.slice(0, 1)}
+                    </span>
+                  )}
+                  <span className="max-w-[76px] truncate">{authUser.name}</span>
+                </>
+              ) : (
+                <>
+                  <Zap size={13} />
+                  <span>1초 로그인</span>
+                </>
+              )}
+            </button>
+
+            <button 
+              className="md:hidden text-slate-500 hover:text-slate-800 p-1"
+              onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+            >
+              {isMobileMenuOpen ? <X size={24} /> : <Menu size={24} />}
+            </button>
+          </div>
         </div>
         
         {/* Mobile Menu Dropdown */}
@@ -1248,61 +1513,105 @@ export default function ExperienceDiary() {
             <a href="/blog-lab" className="text-indigo-600 bg-indigo-50 p-3 rounded-xl font-black">연구소(SEO) 🔬</a>
             <a href="/neighbor" className="text-emerald-600 hover:bg-emerald-50 p-3 rounded-xl font-black">이웃 소통 지표 📊</a>
             <a href="/community" className="text-slate-700 hover:bg-slate-50 p-3 rounded-xl">커뮤니티 💬</a>
-            <a href="/experience-diary" className="text-blue-600 hover:bg-blue-50 p-3 rounded-xl">체험단 다이어리 📓</a>
+            <a href="/experience-diary" className="text-blue-600 bg-blue-50 p-3 rounded-xl font-black">체험단 매니저 📋</a>
             <a href="/sticker" className="text-pink-600 hover:bg-pink-50 p-3 rounded-xl">블로그 스티커 🎨</a>
             <a href="/remove-bg" className="text-purple-600 hover:bg-purple-50 p-3 rounded-xl font-black">이미지 스튜디오 🎨</a>
           </div>
         )}
       </nav>
 
-      <div className="max-w-4xl mx-auto px-4 mt-8">
-        <div className="bg-white rounded-3xl p-8 shadow-sm border border-slate-100 mb-8 text-center md:text-left flex flex-col md:flex-row items-center justify-between gap-6">
-          <div>
-            <h1 className="text-3xl font-extrabold text-slate-900 mb-2">블로거를 위한 체험단 다이어리</h1>
-            <p className="text-slate-500">일정 관리부터 가계부 작성, 유용한 사이트 모음까지 한 번에 해결하세요!</p>
+      <div className="max-w-5xl mx-auto px-2.5 sm:px-4 mt-3 sm:mt-8">
+        {authToast && (
+          <div className="mb-3 px-4 py-2.5 rounded-2xl bg-slate-900 text-white text-xs sm:text-sm font-extrabold flex items-center justify-between gap-2 shadow-md animate-in fade-in duration-200">
+            <span>{authToast}</span>
+            <button type="button" onClick={() => setAuthToast('')} className="text-slate-400 hover:text-white">
+              <X size={15} />
+            </button>
           </div>
-          <div className="bg-indigo-50 text-indigo-700 px-5 py-4 rounded-2xl flex items-center gap-4 border border-indigo-100">
-            <div className="bg-white p-3 rounded-xl shadow-sm"><Sparkles size={24} className="text-indigo-500"/></div>
+        )}
+
+        {/* 선 체험 → 후 1초 가입 유도 배너 (게스트 + 일정 1건 이상일 때만 은은하게 표시) */}
+        {!authUser && !authBannerDismissed && schedules.length > 0 && (
+          <div className="mb-3 sm:mb-4 px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-2xl bg-gradient-to-r from-amber-50 via-yellow-50 to-indigo-50 border border-amber-200/80 flex items-center justify-between gap-2.5 shadow-2xs">
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-extrabold text-slate-800">
+                🛡️ 기록한 <span className="text-indigo-600">{schedules.length}건</span>, 폰 바꿔도 안 날아가게{' '}
+                <span className="underline decoration-amber-400">1초 안전 보관</span>할까요?
+              </p>
+              <p className="text-[11px] text-slate-500 hidden sm:block">
+                카카오·구글 1클릭 로그인 시 현재 일정과 가계부가 그대로 클라우드에 자동 이관됩니다.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsAuthModalOpen(true)}
+                className="px-3 py-1.5 rounded-xl bg-[#FEE500] hover:bg-[#F6DC00] text-[#191919] text-xs font-black shadow-2xs transition active:scale-95 whitespace-nowrap"
+              >
+                1초 보관
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuthBannerDismissed(true)}
+                className="p-1 text-slate-400 hover:text-slate-600"
+                aria-label="닫기"
+              >
+                <X size={15} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-8 shadow-sm border border-slate-100 mb-4 sm:mb-8 text-center md:text-left flex flex-col md:flex-row items-center justify-between gap-4 sm:gap-6">
+          <div>
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100 text-[11px] font-extrabold mb-1.5 sm:mb-2">
+              <Sparkles size={12} /> 진행중 {activeCampaignCount}건 · 완료 {completedCampaignCount}건
+            </div>
+            <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 mb-1 sm:mb-1.5">블로거를 위한 체험단 매니저</h1>
+            <p className="text-xs sm:text-sm text-slate-500">당첨부터 예약·방문·리뷰 마감·가이드라인·가계부까지 노쇼 없이 한 번에 관리하세요!</p>
+          </div>
+          <div className="bg-indigo-50 text-indigo-700 px-4 py-3 sm:px-5 sm:py-4 rounded-2xl flex items-center gap-3 sm:gap-4 border border-indigo-100 shrink-0 w-full md:w-auto justify-center md:justify-start">
+            <div className="bg-white p-2.5 sm:p-3 rounded-xl shadow-sm"><Sparkles size={20} className="text-indigo-500 sm:w-6 sm:h-6"/></div>
             <div className="text-left">
-              <p className="text-sm font-bold text-indigo-500 mb-0.5">총 이득 금액 (순수익)</p>
-              <p className="text-2xl font-black">{netTotal.toLocaleString()}원</p>
+              <p className="text-[11px] sm:text-xs font-bold text-indigo-500 mb-0.5">총 경제적 이득 (순수익)</p>
+              <p className="text-xl sm:text-2xl font-black">{netTotal.toLocaleString()}원</p>
             </div>
           </div>
         </div>
 
-        <div className="flex bg-slate-200/50 p-1 rounded-2xl mb-8">
+        <div className="flex bg-slate-200/50 p-1 rounded-2xl mb-4 sm:mb-8">
           <button
             onClick={() => setActiveTab('schedule')}
-            className={`flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-bold transition-all ${
+            className={`flex-1 flex items-center justify-center gap-1.5 sm:gap-2 py-2.5 sm:py-3 px-2 sm:px-4 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap ${
               activeTab === 'schedule' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'
             }`}
           >
-            <CalendarIcon size={18} /> 내 일정
+            <CalendarIcon size={16} className="sm:w-[18px] sm:h-[18px] shrink-0" /> 내 일정
           </button>
           <button
             onClick={() => setActiveTab('ledger')}
-            className={`flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-bold transition-all ${
+            className={`flex-1 flex items-center justify-center gap-1.5 sm:gap-2 py-2.5 sm:py-3 px-2 sm:px-4 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap ${
               activeTab === 'ledger' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'
             }`}
           >
-            <Calculator size={18} /> 가계부
+            <Calculator size={16} className="sm:w-[18px] sm:h-[18px] shrink-0" /> 가계부
           </button>
           <button
             onClick={() => setActiveTab('sites')}
-            className={`flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-bold transition-all ${
+            className={`flex-1 flex items-center justify-center gap-1.5 sm:gap-2 py-2.5 sm:py-3 px-2 sm:px-4 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap ${
               activeTab === 'sites' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-700'
             }`}
           >
-            <LinkIcon size={18} /> 체험단 모음
+            <LinkIcon size={16} className="sm:w-[18px] sm:h-[18px] shrink-0" /> 체험단 모음
           </button>
         </div>
 
         {/* 데이터 안심 백업 & 복원 & 모바일 연동 유틸리티 바 */}
-        <div className="flex flex-col md:flex-row items-center justify-between gap-3 bg-white border border-slate-200/80 px-5 py-3.5 rounded-2xl mb-6 shadow-sm">
+        <div className="flex flex-col md:flex-row items-center justify-between gap-2.5 sm:gap-3 bg-white border border-slate-200/80 px-3.5 py-3 sm:px-5 sm:py-3.5 rounded-2xl mb-4 sm:mb-6 shadow-sm">
           <div className="flex items-center gap-2.5 text-xs text-slate-600 w-full md:w-auto">
-            <span className="p-1.5 bg-emerald-100 text-emerald-700 rounded-lg text-sm font-bold">🛡️</span>
-            <div>
-              <div className="flex items-center gap-2">
+            <span className="p-1.5 bg-emerald-100 text-emerald-700 rounded-lg text-sm font-bold shrink-0">🛡️</span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
                 <p className="font-bold text-slate-800">모바일 연동 & 데이터 안심 보관함</p>
                 {activeSyncCode && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black">
@@ -1311,40 +1620,40 @@ export default function ExperienceDiary() {
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-slate-500">6자리 코드로 스마트폰과 실시간 연동하거나, 백업 파일로 안전하게 보관하세요.</p>
+              <p className="text-[11px] text-slate-500 hidden sm:block">6자리 코드로 스마트폰과 실시간 연동하거나, 백업 파일로 안전하게 보관하세요.</p>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0 w-full md:w-auto">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 w-full md:w-auto">
             <button
               type="button"
               onClick={() => setIsSyncModalOpen(true)}
-              className={`flex-1 md:flex-initial flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all active:scale-95 shadow-sm ${
+              className={`flex-1 md:flex-initial flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all active:scale-95 shadow-sm whitespace-nowrap ${
                 activeSyncCode
                   ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300'
                   : 'bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white'
               }`}
             >
-              <Smartphone size={15} />
+              <Smartphone size={14} className="shrink-0" />
               {activeSyncCode ? (
                 <>
                   <RefreshCw size={12} className={isSyncing ? 'animate-spin' : ''} />
-                  모바일 연동 관리
+                  연동 관리
                 </>
               ) : (
-                '모바일 ↔ PC 간편 연동 📱'
+                '모바일↔PC 연동'
               )}
             </button>
             <button
               onClick={handleExportBackup}
-              className="flex-1 md:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-bold transition-all active:scale-95 shadow-sm"
+              className="flex items-center justify-center gap-1 px-2.5 sm:px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[11px] sm:text-xs font-bold transition-all active:scale-95 shadow-sm whitespace-nowrap"
             >
-              <Download size={14} /> 백업 📥
+              <Download size={13} /> 백업
             </button>
             <button
               onClick={() => fileInputRef.current?.click()}
-              className="flex-1 md:flex-initial flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-bold transition-all active:scale-95 shadow-sm"
+              className="flex items-center justify-center gap-1 px-2.5 sm:px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[11px] sm:text-xs font-bold transition-all active:scale-95 shadow-sm whitespace-nowrap"
             >
-              <Upload size={14} /> 복원 📤
+              <Upload size={13} /> 복원
             </button>
             <input 
               ref={fileInputRef}
@@ -1356,1100 +1665,45 @@ export default function ExperienceDiary() {
           </div>
         </div>
 
-        <div className="bg-white rounded-3xl p-6 md:p-8 shadow-sm border border-slate-100 min-h-[400px]">
+        <div className="bg-white rounded-2xl sm:rounded-3xl p-3 sm:p-6 md:p-8 shadow-sm border border-slate-100 min-h-[400px]">
           
           {/* 1. Schedule Tab */}
           {activeTab === 'schedule' && (
-            <div className="animate-in fade-in duration-300">
-              <div className="flex flex-wrap justify-between items-center gap-2 mb-6">
-                <h2 className="text-xl font-bold text-slate-800">📅 내 일정</h2>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsAutoImportModalOpen(true)}
-                    className="flex items-center gap-1.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white text-xs sm:text-sm font-extrabold px-3.5 py-2 rounded-xl shadow-sm transition active:scale-95"
-                  >
-                    <Zap size={15} /> 당첨 카톡·내역 1초 자동등록
-                  </button>
-                  <button 
-                    onClick={() => openAddModal('campaign')}
-                    className="flex items-center gap-1 bg-indigo-600 text-white text-xs sm:text-sm font-bold px-3.5 py-2 rounded-xl hover:bg-indigo-700 transition active:scale-95"
-                  >
-                    <Plus size={16} /> 직접 추가
-                  </button>
-                </div>
-              </div>
-
-              {/* 🚨 마감 임박 D-Day 브리핑 바 */}
-              {urgentSchedules.length > 0 && (
-                <div className="bg-rose-50/90 border border-rose-200 rounded-2xl p-3.5 mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm">
-                  <div className="flex items-center gap-2">
-                    <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[11px] font-black shrink-0 animate-pulse">
-                      🚨 마감 임박 {urgentSchedules.length}건
-                    </span>
-                    <span className="text-xs font-extrabold text-rose-900">
-                      3일 이내에 리뷰를 올려야 하는 체험단이 있어요!
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {urgentSchedules.slice(0, 4).map((urg) => {
-                      const dInfo = getDDayInfo(urg.deadlineDate, urg.isCompleted);
-                      return (
-                        <button
-                          key={urg.id}
-                          type="button"
-                          onClick={() => setSelectedDate(urg.deadlineDate)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white hover:bg-rose-100 text-rose-800 border border-rose-200 text-[11px] font-extrabold shadow-sm transition"
-                        >
-                          <span className="text-rose-600">{dInfo.label.split(' ')[0]}</span>
-                          <span>{getShortCampaignLabel(urg.title)}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Calendar */}
-              <div className="bg-slate-50 p-3 sm:p-5 rounded-2xl border border-slate-100 mb-8 select-none">
-                {/* 달력 상단: 월 이동 + 보기 필터 & 범례 */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 px-1">
-                  <div className="flex items-center justify-between sm:justify-start gap-2">
-                    <button onClick={prevMonth} className="p-2 hover:bg-slate-200 rounded-xl text-slate-600 transition">
-                      <ChevronLeft size={20} />
-                    </button>
-                    <h3 className="font-extrabold text-lg sm:text-xl text-slate-800 min-w-[110px] text-center">
-                      {year}년 {month + 1}월
-                    </h3>
-                    <button onClick={nextMonth} className="p-2 hover:bg-slate-200 rounded-xl text-slate-600 transition">
-                      <ChevronRight size={20} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const now = new Date();
-                        setCurrentMonth(new Date(now.getFullYear(), now.getMonth(), 1));
-                        setSelectedDate(formatDateString(now));
-                      }}
-                      className="ml-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-indigo-300 text-xs font-bold text-slate-600 hover:text-indigo-600 shadow-sm"
-                    >
-                      오늘
-                    </button>
-                  </div>
-
-                  {/* 보기 필터 & 색상 범례 */}
-                  <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2">
-                    <div className="hidden lg:flex items-center gap-2.5 text-[11px] font-bold text-slate-500 mr-1">
-                      <span className="flex items-center gap-1">
-                        <span className="w-2.5 h-2.5 rounded-sm bg-indigo-500 inline-block" /> 방문/시작
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <span className="w-2.5 h-2.5 rounded-sm bg-rose-500 inline-block" /> 마감일
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" /> 완료됨
-                      </span>
-                    </div>
-
-                    <div className="inline-flex bg-white p-1 rounded-xl border border-slate-200 shadow-sm text-[11px] font-extrabold">
-                      <button
-                        type="button"
-                        onClick={() => setCalendarFilter('all')}
-                        className={`px-2.5 py-1 rounded-lg transition ${
-                          calendarFilter === 'all' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        전체
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCalendarFilter('uncompleted')}
-                        className={`px-2.5 py-1 rounded-lg transition ${
-                          calendarFilter === 'uncompleted' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        미완료만
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCalendarFilter('deadline')}
-                        className={`px-2.5 py-1 rounded-lg transition ${
-                          calendarFilter === 'deadline' ? 'bg-rose-600 text-white' : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        마감일만
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 모바일용 색상 범례 */}
-                <div className="flex lg:hidden items-center justify-end gap-3 text-[11px] font-bold text-slate-500 mb-2 px-1">
-                  <span className="flex items-center gap-1">
-                    <span className="w-2 h-2 rounded-sm bg-indigo-500 inline-block" /> 📍방문/시작
-                  </span>
-                  <span className="flex items-center gap-1">
-                    <span className="w-2 h-2 rounded-sm bg-rose-500 inline-block" /> ⏰마감일
-                  </span>
-                  <span className="flex items-center gap-1">
-                    <span className="w-2 h-2 rounded-sm bg-emerald-500 inline-block" /> ✔완료
-                  </span>
-                </div>
-
-                {/* 요일 헤더 */}
-                <div className="grid grid-cols-7 gap-1 sm:gap-1.5 text-center text-xs font-extrabold text-slate-400 mb-1.5">
-                  <div className="text-red-400">일</div>
-                  <div>월</div>
-                  <div>화</div>
-                  <div>수</div>
-                  <div>목</div>
-                  <div>금</div>
-                  <div className="text-blue-400">토</div>
-                </div>
-
-                {/* 달력 그리드 (칸 안에 업체명 미니 배지 직접 표시) */}
-                <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
-                  {days.map((d, i) => {
-                    if (!d) {
-                      return (
-                        <div
-                          key={i}
-                          className="min-h-[68px] sm:min-h-[88px] rounded-xl bg-slate-100/40 border border-transparent"
-                        />
-                      );
-                    }
-                    const dateStr = formatDateString(d);
-                    const isSelected = selectedDate === dateStr;
-                    const isToday = formatDateString(new Date()) === dateStr;
-                    const dayOfWeek = d.getDay();
-
-                    // 해당 날짜에 걸린 방문/시작 일정, 마감 일정, 일상 지출, 부수입 추출
-                    const dayEvents: {
-                      id: string;
-                      type: 'visit' | 'deadline' | 'expense' | 'income';
-                      title: string;
-                      platform?: string;
-                      isCompleted?: boolean;
-                      amount?: number;
-                      rawSchedule: Schedule;
-                    }[] = [];
-
-                    baseCalendarSchedules.forEach((s) => {
-                      if (s.entryType === 'expense') {
-                        if (calendarFilter !== 'deadline' && (s.visitDate === dateStr || s.deadlineDate === dateStr)) {
-                          dayEvents.push({
-                            id: `${s.id}_e`,
-                            type: 'expense',
-                            title: s.title,
-                            platform: s.platform,
-                            amount: s.extraExpense,
-                            isCompleted: true,
-                            rawSchedule: s,
-                          });
-                        }
-                      } else if (s.entryType === 'income') {
-                        if (calendarFilter !== 'deadline' && (s.visitDate === dateStr || s.deadlineDate === dateStr)) {
-                          dayEvents.push({
-                            id: `${s.id}_i`,
-                            type: 'income',
-                            title: s.title,
-                            platform: s.platform,
-                            amount: s.cashAmount,
-                            isCompleted: true,
-                            rawSchedule: s,
-                          });
-                        }
-                      } else {
-                        if (calendarFilter !== 'deadline' && s.visitDate === dateStr) {
-                          dayEvents.push({
-                            id: `${s.id}_v`,
-                            type: 'visit',
-                            title: s.title,
-                            platform: s.platform,
-                            isCompleted: s.isCompleted,
-                            rawSchedule: s,
-                          });
-                        }
-                        if (s.deadlineDate === dateStr) {
-                          dayEvents.push({
-                            id: `${s.id}_d`,
-                            type: 'deadline',
-                            title: s.title,
-                            platform: s.platform,
-                            isCompleted: s.isCompleted,
-                            rawSchedule: s,
-                          });
-                        }
-                      }
-                    });
-
-                    const visibleEvents = dayEvents.slice(0, 2);
-                    const hiddenCount = dayEvents.length - visibleEvents.length;
-
-                    return (
-                      <div
-                        key={i}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => setSelectedDate(isSelected ? '' : dateStr)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            setSelectedDate(isSelected ? '' : dateStr);
-                          }
-                        }}
-                        className={`min-h-[68px] sm:min-h-[88px] p-1 sm:p-1.5 flex flex-col items-stretch justify-start rounded-xl transition-all text-left border cursor-pointer select-none ${
-                          isSelected
-                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-md ring-2 ring-indigo-200'
-                            : isToday
-                            ? 'bg-indigo-50/70 border-indigo-300 hover:border-indigo-400'
-                            : dayEvents.length > 0
-                            ? 'bg-white border-slate-200/90 hover:border-indigo-300 shadow-sm'
-                            : 'bg-white/60 border-slate-100 hover:bg-white hover:border-slate-200'
-                        }`}
-                      >
-                        {/* 날짜 숫자 + 초과 건수 배지 */}
-                        <div className="flex items-center justify-between w-full mb-1">
-                          <span
-                            className={`text-xs font-extrabold leading-none px-1 py-0.5 rounded-md ${
-                              isSelected
-                                ? 'text-white'
-                                : isToday
-                                ? 'bg-indigo-600 text-white'
-                                : dayOfWeek === 0
-                                ? 'text-red-500'
-                                : dayOfWeek === 6
-                                ? 'text-blue-500'
-                                : 'text-slate-700'
-                            }`}
-                          >
-                            {d.getDate()}
-                          </span>
-                          {hiddenCount > 0 && (
-                            <span
-                              className={`text-[9px] font-black px-1 rounded ${
-                                isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
-                              }`}
-                            >
-                              +{hiddenCount}
-                            </span>
-                          )}
-                        </div>
-
-                        {/* 미니 일정 배지 리스트 (최대 2개 노출, 클릭 시 즉시 수정 모달 오픈) */}
-                        <div className="flex flex-col gap-0.5 w-full overflow-hidden">
-                          {visibleEvents.map((ev) => {
-                            const shortName = getShortCampaignLabel(ev.title);
-                            let badgeClass = '';
-                            let iconPrefix = '';
-
-                            if (ev.type === 'expense') {
-                              iconPrefix = '💸';
-                              badgeClass = isSelected
-                                ? 'bg-rose-400/30 text-white'
-                                : 'bg-rose-50 text-rose-700 border border-rose-200/70 hover:bg-rose-100';
-                            } else if (ev.type === 'income') {
-                              iconPrefix = '💰';
-                              badgeClass = isSelected
-                                ? 'bg-emerald-400/30 text-white'
-                                : 'bg-emerald-50 text-emerald-700 border border-emerald-200/70 hover:bg-emerald-100';
-                            } else if (ev.isCompleted) {
-                              iconPrefix = '✔';
-                              badgeClass = isSelected
-                                ? 'bg-emerald-400/30 text-white'
-                                : 'bg-emerald-50 text-emerald-700 border border-emerald-200/70 line-through opacity-80 hover:bg-emerald-100';
-                            } else if (ev.type === 'deadline') {
-                              iconPrefix = '⏰';
-                              badgeClass = isSelected
-                                ? 'bg-rose-400/40 text-white'
-                                : 'bg-rose-50 text-rose-700 border border-rose-200/80 hover:bg-rose-100';
-                            } else {
-                              iconPrefix = '📍';
-                              badgeClass = isSelected
-                                ? 'bg-white/20 text-white'
-                                : 'bg-indigo-50 text-indigo-700 border border-indigo-200/80 hover:bg-indigo-100';
-                            }
-
-                            return (
-                              <button
-                                key={ev.id}
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleEdit(ev.rawSchedule);
-                                }}
-                                className={`w-full px-1 py-0.5 rounded text-[9px] sm:text-[10px] font-extrabold truncate leading-tight text-left transition active:scale-95 ${badgeClass}`}
-                                title={`${ev.type === 'expense' ? `[지출 -${ev.amount?.toLocaleString()}원]` : ev.type === 'income' ? `[부수입 +${ev.amount?.toLocaleString()}원]` : ev.type === 'deadline' ? '[마감]' : '[방문/시작]'} ${ev.title} (클릭하여 수정/삭제)`}
-                              >
-                                <span className="mr-0.5">{iconPrefix}</span>
-                                {ev.type === 'expense'
-                                  ? `-${ev.amount?.toLocaleString()}원`
-                                  : ev.type === 'income'
-                                  ? `+${ev.amount?.toLocaleString()}원`
-                                  : shortName}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Schedule List */}
-              <div>
-                <div className="flex items-center justify-between mb-4">
-                  <h3 className="font-bold text-slate-700">
-                    {selectedDate 
-                      ? `${selectedDate.split('-')[1]}월 ${selectedDate.split('-')[2]}일 일정 (${filteredSchedules.length}건)` 
-                      : `전체 일정 (${filteredSchedules.length}건)`}
-                  </h3>
-                  {selectedDate && (
-                    <button onClick={() => setSelectedDate('')} className="text-xs text-indigo-600 font-bold hover:underline bg-indigo-50 px-2.5 py-1 rounded-lg">
-                      전체 일정 보기
-                    </button>
-                  )}
-                </div>
-
-                {filteredSchedules.length === 0 ? (
-                  <div className="bg-slate-50 rounded-2xl py-12 text-center text-slate-400 text-sm border border-slate-100 flex flex-col items-center justify-center gap-2">
-                    <p className="font-bold text-slate-500">
-                      {selectedDate 
-                        ? `${selectedDate}에 등록된 일정이 없습니다.` 
-                        : '아직 등록된 체험단 일정이 없습니다.'}
-                    </p>
-                    {selectedDate ? (
-                      <button onClick={() => setSelectedDate('')} className="text-xs text-indigo-600 underline font-semibold mt-1">
-                        전체 일정 보러가기
-                      </button>
-                    ) : (
-                      <div className="flex flex-wrap items-center justify-center gap-2 mt-2">
-                        <button
-                          type="button"
-                          onClick={() => setIsAutoImportModalOpen(true)}
-                          className="text-xs text-white bg-gradient-to-r from-amber-500 to-orange-500 px-4 py-2 rounded-xl font-extrabold shadow-sm flex items-center gap-1"
-                        >
-                          <Zap size={14} /> 리뷰노트·당첨톡 1초 자동등록
-                        </button>
-                        <button onClick={() => openAddModal('campaign')} className="text-xs text-white bg-indigo-600 px-4 py-2 rounded-xl font-bold shadow-sm">
-                          + 직접 일정 추가하기
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="grid gap-3">
-                    {filteredSchedules.map((schedule) => {
-                      const isExpense = schedule.entryType === 'expense';
-                      const isIncome = schedule.entryType === 'income';
-
-                      if (isExpense) {
-                        return (
-                          <div
-                            key={schedule.id}
-                            className="flex flex-col md:flex-row md:items-center justify-between p-4 rounded-2xl border border-rose-100 bg-rose-50/25 hover:border-rose-200 transition-all group shadow-sm"
-                          >
-                            <div 
-                              onClick={() => handleEdit(schedule)}
-                              className="flex items-start gap-3 cursor-pointer flex-1"
-                              title="클릭하여 수정하기"
-                            >
-                              <span className="mt-0.5 px-2.5 py-1 rounded-xl text-[11px] font-black bg-rose-100 text-rose-700 shrink-0 border border-rose-200">
-                                💸 지출
-                              </span>
-                              <div>
-                                <div className="flex items-center gap-1.5 mb-1 flex-wrap">
-                                  {schedule.platform && (
-                                    <span className="bg-white text-rose-800 border border-rose-200 text-[10px] font-extrabold px-2 py-0.5 rounded-md">
-                                      {schedule.platform}
-                                    </span>
-                                  )}
-                                  <h3 className="font-bold text-slate-800 hover:text-rose-600 transition-colors">{schedule.title}</h3>
-                                </div>
-                                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 font-medium mt-1">
-                                  <span>📅 {schedule.visitDate}</span>
-                                  <span className="text-rose-600 font-extrabold bg-white border border-rose-200 px-2.5 py-0.5 rounded-md text-xs shadow-xs">
-                                    -{schedule.extraExpense?.toLocaleString()}원
-                                  </span>
-                                </div>
-                              </div>
-                            </div>
-                            <div className="flex justify-end gap-2 mt-3 md:mt-0">
-                              <button 
-                                onClick={() => handleEdit(schedule)}
-                                className="text-xs font-semibold text-slate-500 hover:text-indigo-600 transition-colors px-3 py-1.5 rounded-lg border border-slate-200 md:border-transparent hover:border-indigo-100 hover:bg-white"
-                              >
-                                수정
-                              </button>
-                              <button 
-                                onClick={() => handleDeleteClick(schedule)}
-                                className="text-xs font-semibold text-slate-500 hover:text-red-500 transition-colors px-3 py-1.5 rounded-lg border border-slate-200 md:border-transparent hover:border-red-100 hover:bg-white"
-                              >
-                                삭제
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      }
-
-                      if (isIncome) {
-                        return (
-                          <div
-                            key={schedule.id}
-                            className="flex flex-col md:flex-row md:items-center justify-between p-4 rounded-2xl border border-emerald-100 bg-emerald-50/25 hover:border-emerald-200 transition-all group shadow-sm"
-                          >
-                            <div 
-                              onClick={() => handleEdit(schedule)}
-                              className="flex items-start gap-3 cursor-pointer flex-1"
-                              title="클릭하여 수정하기"
-                            >
-                              <span className="mt-0.5 px-2.5 py-1 rounded-xl text-[11px] font-black bg-emerald-100 text-emerald-800 shrink-0 border border-emerald-200">
-                                💰 부수입
-                              </span>
-                              <div>
-                                <div className="flex items-center gap-1.5 mb-1 flex-wrap">
-                                  {schedule.platform && (
-                                    <span className="bg-white text-emerald-800 border border-emerald-200 text-[10px] font-extrabold px-2 py-0.5 rounded-md">
-                                      {schedule.platform}
-                                    </span>
-                                  )}
-                                  <h3 className="font-bold text-slate-800 hover:text-emerald-600 transition-colors">{schedule.title}</h3>
-                                </div>
-                                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 font-medium mt-1">
-                                  <span>📅 {schedule.visitDate}</span>
-                                  <span className="text-emerald-700 font-extrabold bg-white border border-emerald-200 px-2.5 py-0.5 rounded-md text-xs shadow-xs">
-                                    +{schedule.cashAmount?.toLocaleString()}원
-                                  </span>
-                                </div>
-                              </div>
-                            </div>
-                            <div className="flex justify-end gap-2 mt-3 md:mt-0">
-                              <button 
-                                onClick={() => handleEdit(schedule)}
-                                className="text-xs font-semibold text-slate-500 hover:text-indigo-600 transition-colors px-3 py-1.5 rounded-lg border border-slate-200 md:border-transparent hover:border-indigo-100 hover:bg-white"
-                              >
-                                수정
-                              </button>
-                              <button 
-                                onClick={() => handleDeleteClick(schedule)}
-                                className="text-xs font-semibold text-slate-500 hover:text-red-500 transition-colors px-3 py-1.5 rounded-lg border border-slate-200 md:border-transparent hover:border-red-100 hover:bg-white"
-                              >
-                                삭제
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      }
-
-                      const dDayInfo = getDDayInfo(schedule.deadlineDate, schedule.isCompleted);
-                      return (
-                        <div
-                          key={schedule.id}
-                          className={`flex flex-col md:flex-row md:items-center justify-between p-4 rounded-2xl border transition-all group ${
-                            schedule.isCompleted
-                              ? 'border-slate-100 bg-slate-50/70 opacity-75'
-                              : 'border-slate-200/80 bg-white hover:border-indigo-200 hover:shadow-sm'
-                          }`}
-                        >
-                          <div className="flex items-start gap-3">
-                            {/* ✅ 원클릭 리뷰 완료 체크 버튼 */}
-                            <button
-                              type="button"
-                              onClick={() => handleToggleComplete(schedule.id)}
-                              className={`mt-0.5 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border shrink-0 transition active:scale-95 ${
-                                schedule.isCompleted
-                                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                                  : 'bg-white hover:bg-emerald-50 text-slate-500 hover:text-emerald-700 border-slate-200 hover:border-emerald-300'
-                              }`}
-                              title="클릭하여 리뷰 작성 완료 상태 변경"
-                            >
-                              {schedule.isCompleted ? '✔ 완료됨' : '⬜ 완료체크'}
-                            </button>
-
-                            <div 
-                              onClick={() => handleEdit(schedule)}
-                              className="cursor-pointer flex-1 select-none"
-                              title="클릭하여 수정하기"
-                            >
-                              <div className="flex items-center gap-1.5 mb-1 flex-wrap">
-                                <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${dDayInfo.style}`}>
-                                  {dDayInfo.label}
-                                </span>
-                                {schedule.platform && (
-                                  <span className="bg-indigo-50 text-indigo-700 border border-indigo-100 text-[10px] font-extrabold px-2 py-0.5 rounded-md">
-                                    {schedule.platform}
-                                  </span>
-                                )}
-                                <h3
-                                  className={`font-bold transition-colors ${
-                                    schedule.isCompleted
-                                      ? 'line-through text-slate-400'
-                                      : 'text-slate-800 group-hover:text-indigo-600'
-                                  }`}
-                                >
-                                  {schedule.title}
-                                </h3>
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 font-medium mt-1.5">
-                                {schedule.visitDate && (
-                                  <span className={`flex items-center gap-1 ${schedule.visitDate === selectedDate ? 'text-indigo-600 font-extrabold' : ''}`}>
-                                    📍 방문/시작: {schedule.visitDate}
-                                  </span>
-                                )}
-                                <span className={`flex items-center gap-1 ${schedule.deadlineDate === selectedDate ? 'text-rose-600 font-extrabold' : ''}`}>
-                                  ⏰ 마감: {schedule.deadlineDate}
-                                </span>
-                                {(schedule.benefitAmount || 0) > 0 && (
-                                  <span className="text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded-md text-[11px]">
-                                    혜택 {schedule.benefitAmount?.toLocaleString()}원
-                                  </span>
-                                )}
-                                {(schedule.cashAmount || 0) > 0 && (
-                                  <span className="text-blue-700 font-bold bg-blue-50 px-2 py-0.5 rounded-md text-[11px]">
-                                    원고료 {schedule.cashAmount?.toLocaleString()}원
-                                  </span>
-                                )}
-                                {(schedule.extraExpense || 0) > 0 && (
-                                  <span className="text-rose-600 font-bold bg-rose-50 px-2 py-0.5 rounded-md text-[11px]">
-                                    추가지출 -{schedule.extraExpense?.toLocaleString()}원
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="flex justify-end gap-2 mt-3 md:mt-0">
-                            <button 
-                              onClick={() => handleEdit(schedule)}
-                              className="text-xs font-semibold text-slate-500 hover:text-indigo-600 transition-colors px-3 py-1.5 rounded-lg border border-slate-200 md:border-transparent hover:border-indigo-100 hover:bg-indigo-50"
-                            >
-                              수정
-                            </button>
-                            <button 
-                              onClick={() => handleDeleteClick(schedule)}
-                              className="text-xs font-semibold text-slate-500 hover:text-red-500 transition-colors px-3 py-1.5 rounded-lg border border-slate-200 md:border-transparent hover:border-red-100 hover:bg-red-50"
-                            >
-                              삭제
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
+            <ScheduleManagerView
+              schedules={schedules}
+              currentMonth={currentMonth}
+              onChangeMonth={setCurrentMonth}
+              selectedDate={selectedDate}
+              onSelectDate={setSelectedDate}
+              onOpenAddModal={openAddModal}
+              onOpenAutoImport={() => setIsAutoImportModalOpen(true)}
+              onEdit={handleEdit}
+              onDelete={handleDeleteClick}
+              onChangeStatus={handleChangeStatus}
+              onToggleGuidelineCheck={handleToggleGuidelineCheck}
+            />
           )}
 
           {/* 2. Ledger Tab */}
           {activeTab === 'ledger' && (
-            <div className="animate-in fade-in duration-300">
-              <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
-                <div>
-                  <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2">
-                    <span>💰 똑똑한 통합 가계부</span>
-                    <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
-                      체험단 + 일상지출 + 부수입
-                    </span>
-                  </h2>
-                  <p className="text-xs text-slate-500 mt-1">체험단으로 아낀 식비·생활비와 일상 지출, 부수입을 한눈에 정리해요!</p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    onClick={() => openAddModal('expense')}
-                    className="flex items-center gap-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs sm:text-sm font-bold px-3 py-2 rounded-xl transition active:scale-95 shadow-xs"
-                  >
-                    <span>💸 지출 기록</span>
-                  </button>
-                  <button
-                    onClick={() => openAddModal('income')}
-                    className="flex items-center gap-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs sm:text-sm font-bold px-3 py-2 rounded-xl transition active:scale-95 shadow-xs"
-                  >
-                    <span>💰 부수입 기록</span>
-                  </button>
-                  <button 
-                    onClick={() => openAddModal('campaign')}
-                    className="bg-indigo-600 text-white text-xs sm:text-sm font-bold px-3.5 py-2 rounded-xl hover:bg-indigo-700 transition active:scale-95 shadow-xs"
-                  >
-                    + 체험단 등록
-                  </button>
-                  <button
-                    onClick={() => setIsShareModalOpen(true)}
-                    className="flex items-center gap-1.5 bg-gradient-to-r from-fuchsia-600 to-indigo-600 text-white text-xs sm:text-sm font-extrabold px-3 py-2 rounded-xl hover:opacity-95 transition shadow-xs active:scale-95"
-                  >
-                    <Share2 size={14} />
-                    <span>SNS 정산 ✨</span>
-                  </button>
-                </div>
-              </div>
-              
-              {/* 월 선택 필터 */}
-              <div className="flex items-center justify-between bg-white border border-slate-200 rounded-2xl p-2 mb-6 shadow-sm">
-                <button onClick={prevMonth} className="p-3 hover:bg-slate-100 rounded-xl text-slate-500 transition-colors">
-                   <ChevronLeft size={20}/>
-                </button>
-                <div className="text-center">
-                  <div className="font-bold text-slate-800 text-lg">
-                    {year}년 {month + 1}월 정산
-                  </div>
-                  <div className="flex items-center justify-center gap-3 text-xs font-semibold mt-0.5">
-                    <span className="text-slate-500">
-                      총 경제적 이득: <span className={monthlyNetProfit >= 0 ? "text-indigo-600 font-bold" : "text-rose-500 font-bold"}>
-                        {monthlyNetProfit >= 0 ? `+${monthlyNetProfit.toLocaleString()}원` : `-${Math.abs(monthlyNetProfit).toLocaleString()}원`}
-                      </span>
-                    </span>
-                    <span className="text-slate-300">|</span>
-                    <span className="text-slate-500">
-                      순수 현금 흐름: <span className={monthlyNetCash >= 0 ? "text-emerald-600 font-bold" : "text-rose-600 font-bold"}>
-                        {monthlyNetCash >= 0 ? `+${monthlyNetCash.toLocaleString()}원` : `-${Math.abs(monthlyNetCash).toLocaleString()}원`}
-                      </span>
-                    </span>
-                  </div>
-                </div>
-                <button onClick={nextMonth} className="p-3 hover:bg-slate-100 rounded-xl text-slate-500 transition-colors">
-                   <ChevronRight size={20}/>
-                </button>
-              </div>
-              
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4 mb-6">
-                <div className="bg-indigo-50/80 p-4 md:p-5 rounded-2xl border border-indigo-100 shadow-sm flex flex-col justify-between">
-                  <div>
-                    <p className="text-indigo-700 text-xs font-bold mb-1">🎯 총 경제적 이득</p>
-                    <p className={`text-xl md:text-2xl font-black ${monthlyNetProfit >= 0 ? 'text-indigo-900' : 'text-rose-600'}`}>
-                      {monthlyNetProfit >= 0 ? `+${monthlyNetProfit.toLocaleString()}원` : `-${Math.abs(monthlyNetProfit).toLocaleString()}원`}
-                    </p>
-                  </div>
-                  <p className="text-[11px] text-indigo-600 font-semibold mt-2">
-                    방어혜택 + 현금수입 - 총지출
-                  </p>
-                </div>
-                <div className="bg-emerald-50 p-4 md:p-5 rounded-2xl border border-emerald-100 shadow-sm flex flex-col justify-between">
-                  <div>
-                    <p className="text-emerald-700 text-xs font-bold mb-1">🎁 방어한 생활비 (체험단)</p>
-                    <p className="text-xl md:text-2xl font-black text-emerald-700">+{monthlyBenefit.toLocaleString()}원</p>
-                  </div>
-                  <p className="text-[11px] text-emerald-600 font-medium mt-2">식사권·협찬품 생활비 절약</p>
-                </div>
-                <div className="bg-blue-50 p-4 md:p-5 rounded-2xl border border-blue-100 shadow-sm flex flex-col justify-between">
-                  <div>
-                    <p className="text-blue-700 text-xs font-bold mb-1">💵 총 현금 수입 (부수입+지원금)</p>
-                    <p className="text-xl md:text-2xl font-black text-blue-700">+{monthlyCash.toLocaleString()}원</p>
-                  </div>
-                  <p className="text-[11px] text-blue-600 font-medium mt-2">원고료, 애드센스, 중고판매</p>
-                </div>
-                <div className="bg-rose-50 p-4 md:p-5 rounded-2xl border border-rose-100 shadow-sm flex flex-col justify-between">
-                  <div>
-                    <p className="text-rose-700 text-xs font-bold mb-1">💳 총 지출 (일상+초과금)</p>
-                    <p className="text-xl md:text-2xl font-black text-rose-700">-{monthlyExpense.toLocaleString()}원</p>
-                  </div>
-                  <p className="text-[11px] text-rose-600 font-medium mt-2">식비/카페/쇼핑/추가지출</p>
-                </div>
-              </div>
-
-              {/* 🏷️ 정산 바로 밑: 체험단별 진행 횟수 통계 */}
-              <div className="bg-white border border-slate-200/90 rounded-2xl p-4 md:p-5 mb-6 shadow-xs">
-                <div className="flex items-center justify-between mb-3">
-                  <div className="flex items-center gap-2">
-                    <h4 className="text-xs md:text-sm font-extrabold text-slate-800 flex items-center gap-1.5">
-                      <span>🏷️ 체험단별 진행 횟수</span>
-                    </h4>
-                    <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-700 border border-indigo-200">
-                      총 {monthlyCampaignCount}건
-                    </span>
-                    {monthlyCampaignCount > 0 && avgPerCase > 0 && (
-                      <span className="hidden sm:inline-block text-[11px] font-bold text-slate-500">
-                        (건당 평균 이득: <span className="text-indigo-600 font-black">+{avgPerCase.toLocaleString()}원</span>)
-                      </span>
-                    )}
-                  </div>
-                  {selectedPlatformFilter && (
-                    <button 
-                      onClick={() => setSelectedPlatformFilter(null)} 
-                      className="text-xs font-bold text-indigo-600 hover:text-indigo-800 underline flex items-center gap-1"
-                    >
-                      전체 보기
-                    </button>
-                  )}
-                </div>
-                
-                {monthlyCampaignCount > 0 ? (
-                  <>
-                    <div className="flex flex-wrap gap-2">
-                      {sortedPlatformStats.map(([platName, count]) => {
-                        const percent = Math.round((count / monthlyCampaignCount) * 100);
-                        const isSelected = selectedPlatformFilter === platName;
-                        return (
-                          <button
-                            key={platName}
-                            type="button"
-                            onClick={() => setSelectedPlatformFilter(isSelected ? null : platName)}
-                            className={`flex items-center gap-1.5 md:gap-2 px-3 py-1.5 md:py-2 rounded-xl text-xs font-bold transition-all ${
-                              isSelected 
-                                ? 'bg-indigo-600 text-white shadow-md ring-2 ring-indigo-200 scale-105' 
-                                : 'bg-slate-50 text-slate-700 border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/50 shadow-2xs'
-                            }`}
-                            title="클릭하여 이 플랫폼 내역만 필터링"
-                          >
-                            <span>{platName}</span>
-                            <span className={`px-2 py-0.5 rounded-full text-[11px] font-black ${
-                              isSelected ? 'bg-white/20 text-white' : 'bg-indigo-100/70 text-indigo-700 border border-indigo-200/60'
-                            }`}>
-                              {count}건
-                            </span>
-                            <span className={`text-[10px] ${isSelected ? 'text-indigo-200' : 'text-slate-400'}`}>
-                              ({percent}%)
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {selectedPlatformFilter && (
-                      <p className="text-xs text-indigo-600 font-bold mt-2.5 flex items-center gap-1">
-                        <span>🔍</span>
-                        <span><strong>[{selectedPlatformFilter}]</strong> 필터링 적용 중 ({displayedMonthlySchedules.length}건 표시)</span>
-                      </p>
-                    )}
-                  </>
-                ) : (
-                  <div className="py-4 text-center text-slate-400 text-xs flex flex-col sm:flex-row items-center justify-center gap-2 bg-slate-50 rounded-xl border border-slate-100">
-                    <span>이번 달에 등록된 체험단 일정이 아직 없습니다.</span>
-                    <button
-                      type="button"
-                      onClick={() => openAddModal('campaign')}
-                      className="text-xs font-bold text-indigo-600 underline hover:text-indigo-800"
-                    >
-                      + 첫 체험단 등록하기
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* 지출 카테고리별 비중 분석 바 */}
-              {expenseCategoryStats.length > 0 && (
-                <div className="bg-slate-50 border border-slate-200/90 rounded-2xl p-4 md:p-5 mb-6 shadow-xs">
-                  <div className="flex items-center justify-between mb-3">
-                    <h4 className="text-xs md:text-sm font-extrabold text-slate-800 flex items-center gap-1.5">
-                      <span>📊 이번 달 일상 지출 분석</span>
-                    </h4>
-                    <span className="text-xs font-bold text-rose-600">
-                      총 {totalPureExpense.toLocaleString()}원
-                    </span>
-                  </div>
-                  <div className="h-3 w-full bg-slate-200/80 rounded-full overflow-hidden flex mb-3">
-                    {expenseCategoryStats.map((cat, idx) => {
-                      const pct = Math.max(3, Math.round((cat.amount / totalPureExpense) * 100));
-                      const colors = [
-                        'bg-amber-400', 'bg-orange-400', 'bg-pink-400', 'bg-blue-400',
-                        'bg-purple-400', 'bg-emerald-400', 'bg-indigo-400', 'bg-slate-400'
-                      ];
-                      return (
-                        <div
-                          key={cat.id}
-                          style={{ width: `${pct}%` }}
-                          className={`${colors[idx % colors.length]} h-full transition-all`}
-                          title={`${cat.label}: ${cat.amount.toLocaleString()}원 (${pct}%)`}
-                        />
-                      );
-                    })}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {expenseCategoryStats.map((cat) => {
-                      const pct = Math.round((cat.amount / totalPureExpense) * 100);
-                      return (
-                        <div
-                          key={cat.id}
-                          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold border ${cat.color}`}
-                        >
-                          <span>{cat.label}</span>
-                          <span className="font-black">{cat.amount.toLocaleString()}원</span>
-                          <span className="opacity-70 text-[10px]">({pct}%)</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* SNS 리포트 카드 & 커뮤니티 자랑하기 배너 */}
-              {monthlyCount > 0 && (
-                <div className="mb-6 p-4 md:p-5 rounded-2xl bg-gradient-to-r from-indigo-600 via-purple-600 to-fuchsia-600 text-white flex flex-col sm:flex-row items-center justify-between gap-4 shadow-md">
-                  <div className="flex items-center gap-3 text-center sm:text-left">
-                    <span className="text-2xl">🎉</span>
-                    <div>
-                      <p className="font-extrabold text-sm md:text-base">이번 달 {monthlyCount}건 기록! 정산 리포트 카드로 SNS에 공유해보세요</p>
-                      <p className="text-xs text-indigo-100 opacity-90">인스타 스토리·스레드·네이버 블로그용 정산 카드 이미지와 요약 표를 1초 만에 만들어 드려요.</p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-center">
-                    <button
-                      onClick={() => setIsShareModalOpen(true)}
-                      className="flex-1 sm:flex-initial px-4 py-2.5 bg-white text-indigo-700 font-black rounded-xl text-xs hover:bg-indigo-50 transition-colors shadow-sm whitespace-nowrap active:scale-95 flex items-center justify-center gap-1.5"
-                    >
-                      <Share2 size={14} /> SNS 정산 카드 만들기
-                    </button>
-                    <button
-                      onClick={handleShareToCommunity}
-                      className="flex-1 sm:flex-initial px-3.5 py-2.5 bg-indigo-950/40 text-white border border-white/25 font-bold rounded-xl text-xs hover:bg-indigo-950/60 transition-colors whitespace-nowrap active:scale-95"
-                    >
-                      커뮤니티 자랑 📢
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* 가계부 리스트 헤더 및 유형 필터 */}
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      onClick={() => { setLedgerFilter('all'); setSelectedPlatformFilter(null); }}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                        ledgerFilter === 'all'
-                          ? 'bg-slate-800 text-white shadow-sm'
-                          : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      🔥 전체 ({monthlyCount}건)
-                    </button>
-                    <button
-                      onClick={() => { setLedgerFilter('campaign'); setSelectedPlatformFilter(null); }}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                        ledgerFilter === 'campaign'
-                          ? 'bg-indigo-600 text-white shadow-sm'
-                          : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      🎁 체험단 ({monthlyCampaignCount}건)
-                    </button>
-                    <button
-                      onClick={() => { setLedgerFilter('expense'); setSelectedPlatformFilter(null); }}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                        ledgerFilter === 'expense'
-                          ? 'bg-rose-600 text-white shadow-sm'
-                          : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      💸 일상 지출 ({monthlyExpenses.length}건)
-                    </button>
-                    <button
-                      onClick={() => { setLedgerFilter('income'); setSelectedPlatformFilter(null); }}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                        ledgerFilter === 'income'
-                          ? 'bg-emerald-600 text-white shadow-sm'
-                          : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      💰 부수입 ({monthlyIncomes.length}건)
-                    </button>
-                  </div>
-
-                  {selectedPlatformFilter && (
-                    <button onClick={() => setSelectedPlatformFilter(null)} className="text-xs text-indigo-600 font-semibold hover:underline">
-                      플랫폼 필터 해제 ({selectedPlatformFilter})
-                    </button>
-                  )}
-                </div>
-
-                {displayedMonthlySchedules.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center py-10 text-center bg-white rounded-2xl border border-slate-100 border-dashed">
-                    <p className="text-slate-400 text-sm">
-                      {selectedPlatformFilter 
-                        ? `'${selectedPlatformFilter}'에 해당하는 내역이 없습니다.` 
-                        : ledgerFilter === 'expense'
-                        ? '이번 달에 기록된 일상 지출이 없습니다.'
-                        : ledgerFilter === 'income'
-                        ? '이번 달에 기록된 부수입이 없습니다.'
-                        : '해당 월에 기록된 내역이 없습니다.'}
-                    </p>
-                    <div className="flex flex-wrap gap-2 mt-3">
-                      <button
-                        onClick={() => openAddModal('expense')}
-                        className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold rounded-xl"
-                      >
-                        + 지출 기록하기
-                      </button>
-                      <button
-                        onClick={() => openAddModal('income')}
-                        className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold rounded-xl"
-                      >
-                        + 부수입 기록하기
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="grid gap-3">
-                    {displayedMonthlySchedules.map((schedule) => {
-                      const isExpense = schedule.entryType === 'expense';
-                      const isIncome = schedule.entryType === 'income';
-
-                      return (
-                        <div key={schedule.id} className="flex flex-col sm:flex-row sm:items-center justify-between p-4 rounded-2xl border border-slate-100 bg-white shadow-xs hover:border-indigo-100 transition-colors gap-3">
-                          <div>
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              {isExpense ? (
-                                <span className="bg-rose-100 text-rose-800 border border-rose-200 text-[10px] font-black px-2 py-0.5 rounded-md">
-                                  💸 지출
-                                </span>
-                              ) : isIncome ? (
-                                <span className="bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-black px-2 py-0.5 rounded-md">
-                                  💰 부수입
-                                </span>
-                              ) : (
-                                <span className="bg-indigo-100 text-indigo-800 border border-indigo-200 text-[10px] font-black px-2 py-0.5 rounded-md">
-                                  🎁 체험단
-                                </span>
-                              )}
-                              {schedule.platform && (
-                                <span className="bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-extrabold px-2 py-0.5 rounded-md">
-                                  {schedule.platform}
-                                </span>
-                              )}
-                              <p className="font-bold text-slate-800">{schedule.title}</p>
-                            </div>
-                            <p className="text-xs text-slate-500 mt-1 flex items-center gap-1">
-                              <CalendarIcon size={12} /> {schedule.visitDate || schedule.deadlineDate}
-                            </p>
-                          </div>
-                          <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
-                            <div className="text-right flex flex-col gap-0.5">
-                              {isExpense && (
-                                <p className="text-sm font-black text-rose-600">-{schedule.extraExpense?.toLocaleString()}원</p>
-                              )}
-                              {isIncome && (
-                                <p className="text-sm font-black text-blue-600">+{schedule.cashAmount?.toLocaleString()}원</p>
-                              )}
-                              {!isExpense && !isIncome && (
-                                <>
-                                  {(schedule.benefitAmount || 0) > 0 && (
-                                    <p className="text-xs font-bold text-green-600">혜택 +{schedule.benefitAmount?.toLocaleString()}원</p>
-                                  )}
-                                  {(schedule.cashAmount || 0) > 0 && (
-                                    <p className="text-xs font-bold text-blue-600">지원금 +{schedule.cashAmount?.toLocaleString()}원</p>
-                                  )}
-                                  {(schedule.extraExpense || 0) > 0 && (
-                                    <p className="text-xs font-bold text-red-500">초과 -{schedule.extraExpense?.toLocaleString()}원</p>
-                                  )}
-                                  {!schedule.benefitAmount && !schedule.extraExpense && !schedule.cashAmount && (
-                                    <p className="text-xs text-slate-400 font-medium">금액 미입력</p>
-                                  )}
-                                </>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-1 border-l border-slate-100 pl-2">
-                              <button
-                                onClick={() => handleEdit(schedule)}
-                                className="text-xs text-slate-400 hover:text-indigo-600 px-2 py-1 hover:bg-indigo-50 rounded-lg transition"
-                              >
-                                수정
-                              </button>
-                              <button
-                                onClick={() => handleDeleteClick(schedule)}
-                                className="text-xs text-slate-400 hover:text-red-500 px-2 py-1 hover:bg-red-50 rounded-lg transition"
-                              >
-                                삭제
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
+            <LedgerManagerView
+              schedules={schedules}
+              currentMonth={currentMonth}
+              onChangeMonth={setCurrentMonth}
+              expenseCategories={EXPENSE_CATEGORIES}
+              onOpenAddModal={openAddModal}
+              onQuickAddExpense={handleQuickAddExpense}
+              onEdit={handleEdit}
+              onDelete={handleDeleteClick}
+              onToggleCashPaid={handleToggleCashPaid}
+              onOpenShareModal={() => setIsShareModalOpen(true)}
+              onShareToCommunity={handleShareToCommunity}
+            />
           )}
 
           {/* 3. Sites List Tab */}
           {activeTab === 'sites' && (
-            <div className="animate-in fade-in duration-300">
-              <div className="mb-6">
-                <h2 className="text-xl font-bold text-slate-800">🔗 체험단 사이트 모음</h2>
-                <p className="text-slate-500 text-sm mt-1">매일 새로운 캠페인을 확인하고 신청해보세요!</p>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <a href="https://www.revu.net/" target="_blank" rel="noreferrer" className="flex items-center gap-4 p-4 rounded-2xl border border-slate-100 hover:border-indigo-200 hover:shadow-md transition-all group">
-                  <div className="w-12 h-12 bg-slate-100 rounded-xl flex items-center justify-center text-slate-400 text-xs font-bold group-hover:bg-indigo-50 group-hover:text-indigo-500">
-                    REVU
-                  </div>
-                  <div>
-                    <h3 className="font-bold text-slate-800 group-hover:text-indigo-600">레뷰 (REVU)</h3>
-                    <p className="text-xs text-slate-500 mt-1">국내 최대 규모, 맛집/뷰티/제품</p>
-                  </div>
-                </a>
-
-                <a href="https://dinnerqueen.net/" target="_blank" rel="noreferrer" className="flex items-center gap-4 p-4 rounded-2xl border border-slate-100 hover:border-indigo-200 hover:shadow-md transition-all group">
-                  <div className="w-12 h-12 bg-slate-100 rounded-xl flex items-center justify-center text-slate-400 text-xs font-bold group-hover:bg-pink-50 group-hover:text-pink-500">
-                    디너
-                  </div>
-                  <div>
-                    <h3 className="font-bold text-slate-800 group-hover:text-pink-600">디너의여왕</h3>
-                    <p className="text-xs text-slate-500 mt-1">맛집 체험단 최강자</p>
-                  </div>
-                </a>
-                
-                <a href="https://www.seoulouba.co.kr/" target="_blank" rel="noreferrer" className="flex items-center gap-4 p-4 rounded-2xl border border-slate-100 hover:border-indigo-200 hover:shadow-md transition-all group">
-                  <div className="w-12 h-12 bg-slate-100 rounded-xl flex items-center justify-center text-slate-400 text-xs font-bold group-hover:bg-blue-50 group-hover:text-blue-500">
-                    서울
-                  </div>
-                  <div>
-                    <h3 className="font-bold text-slate-800 group-hover:text-blue-600">서울오빠</h3>
-                    <p className="text-xs text-slate-500 mt-1">초보 블로거도 당첨률 높은 곳</p>
-                  </div>
-                </a>
-                
-                <a href="https://강남맛집.net/" target="_blank" rel="noreferrer" className="flex items-center gap-4 p-4 rounded-2xl border border-slate-100 hover:border-indigo-200 hover:shadow-md transition-all group">
-                  <div className="w-12 h-12 bg-slate-100 rounded-xl flex items-center justify-center text-slate-400 text-xs font-bold group-hover:bg-orange-50 group-hover:text-orange-500">
-                    강남
-                  </div>
-                  <div>
-                    <h3 className="font-bold text-slate-800 group-hover:text-orange-600">강남맛집</h3>
-                    <p className="text-xs text-slate-500 mt-1">블로거 필수 맛집 체험단</p>
-                  </div>
-                </a>
-
-                <a href="https://www.supermembers.co.kr/" target="_blank" rel="noreferrer" className="flex items-center gap-4 p-4 rounded-2xl border border-slate-100 hover:border-indigo-200 hover:shadow-md transition-all group">
-                  <div className="w-12 h-12 bg-slate-100 rounded-xl flex items-center justify-center text-slate-400 text-xs font-bold group-hover:bg-emerald-50 group-hover:text-emerald-500">
-                    슈퍼
-                  </div>
-                  <div>
-                    <h3 className="font-bold text-slate-800 group-hover:text-emerald-600">슈퍼멤버스</h3>
-                    <p className="text-xs text-slate-500 mt-1">예약 없이 앱으로 바로 할인 혜택</p>
-                  </div>
-                </a>
-
-                <a href="https://www.reviewnote.co.kr/" target="_blank" rel="noreferrer" className="flex items-center gap-4 p-4 rounded-2xl border border-slate-100 hover:border-indigo-200 hover:shadow-md transition-all group">
-                  <div className="w-12 h-12 bg-slate-100 rounded-xl flex items-center justify-center text-slate-400 text-xs font-bold group-hover:bg-sky-50 group-hover:text-sky-500">
-                    리뷰
-                  </div>
-                  <div>
-                    <h3 className="font-bold text-slate-800 group-hover:text-sky-600">리뷰노트</h3>
-                    <p className="text-xs text-slate-500 mt-1">최근 가장 핫한 신흥 체험단</p>
-                  </div>
-                </a>
-
-                <a href="https://popomon.com/" target="_blank" rel="noreferrer" className="flex items-center gap-4 p-4 rounded-2xl border border-slate-100 hover:border-indigo-200 hover:shadow-md transition-all group">
-                  <div className="w-12 h-12 bg-slate-100 rounded-xl flex items-center justify-center text-slate-400 text-xs font-bold group-hover:bg-purple-50 group-hover:text-purple-500">
-                    포포몬
-                  </div>
-                  <div>
-                    <h3 className="font-bold text-slate-800 group-hover:text-purple-600">포포몬 (POPOMON)</h3>
-                    <p className="text-xs text-slate-500 mt-1">맛집·핫플·제품 알짜 캠페인 체험단</p>
-                  </div>
-                </a>
-
-                <a href="https://mrblog.net/" target="_blank" rel="noreferrer" className="flex items-center gap-4 p-4 rounded-2xl border border-slate-100 hover:border-indigo-200 hover:shadow-md transition-all group">
-                  <div className="w-12 h-12 bg-slate-100 rounded-xl flex items-center justify-center text-slate-400 text-xs font-bold group-hover:bg-rose-50 group-hover:text-rose-500">
-                    미블
-                  </div>
-                  <div>
-                    <h3 className="font-bold text-slate-800 group-hover:text-rose-600">미블 (미스터블로그)</h3>
-                    <p className="text-xs text-slate-500 mt-1">전국 지역 맛집·뷰티·배송형 체험단</p>
-                  </div>
-                </a>
-              </div>
-            </div>
+            <ExperienceSitesView schedules={schedules} />
           )}
         </div>
 
@@ -2907,13 +2161,55 @@ export default function ExperienceDiary() {
               <div className="bg-slate-50 p-4 rounded-2xl">
                 <h4 className="text-xs font-bold text-indigo-500 mb-3 tracking-wide">기본 정보</h4>
                 <div className="space-y-3">
+                  {/* 캠페인 유형 선택 */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">캠페인 유형</label>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                      {CAMPAIGN_TYPE_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setNewCampaignType(opt.id)}
+                          className={`py-1.5 px-2 rounded-xl text-xs font-bold border transition-all ${
+                            newCampaignType === opt.id
+                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 진행 상태 선택 */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">진행 상태</label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {CAMPAIGN_STATUS_OPTIONS.map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setNewStatus(st.id)}
+                          className={`py-1.5 px-2.5 rounded-xl text-xs font-bold border transition-all text-left ${
+                            newStatus === st.id
+                              ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <div>
                     <label className="block text-sm font-bold text-slate-700 mb-1">체험단(캠페인) 이름 <span className="text-red-500">*</span></label>
                     <input 
                       type="text" 
                       required
                       placeholder="예: 강남역 OOO 맛집"
-                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all text-sm"
+                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all text-sm bg-white"
                       value={newTitle}
                       onChange={(e) => setNewTitle(e.target.value)}
                     />
@@ -2977,10 +2273,12 @@ export default function ExperienceDiary() {
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-sm font-bold text-slate-700 mb-1">방문/시작일</label>
+                      <label className="block text-sm font-bold text-slate-700 mb-1">
+                        {newCampaignType === 'delivery' ? '제품 수령일' : newCampaignType === 'press' ? '시작일' : '방문/예약일'}
+                      </label>
                       <input 
                         type="date" 
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all text-sm"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all text-sm bg-white"
                         value={newVisitDate}
                         onChange={(e) => setNewVisitDate(e.target.value)}
                       />
@@ -3013,7 +2311,7 @@ export default function ExperienceDiary() {
                       <input 
                         type="date" 
                         required
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all text-sm"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 transition-all text-sm bg-white"
                         value={newDeadlineDate}
                         onChange={(e) => setNewDeadlineDate(e.target.value)}
                       />
@@ -3031,7 +2329,132 @@ export default function ExperienceDiary() {
                       </div>
                     </div>
                   </div>
+
+                  {/* 방문 시간 (방문형/SNS 시 특히 유용) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        방문/예약 시간 <span className="text-slate-400 font-normal">(선택)</span>
+                      </label>
+                      <input
+                        type="time"
+                        value={newVisitTime}
+                        onChange={(e) => setNewVisitTime(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 text-sm bg-white"
+                      />
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {['12:00', '18:00', '19:00'].map((t) => (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => setNewVisitTime(t)}
+                            className="px-2 py-0.5 rounded-md bg-white border border-slate-200 hover:border-indigo-300 text-[11px] font-bold text-slate-600 hover:text-indigo-600"
+                          >
+                            {t}
+                          </button>
+                        ))}
+                        {newVisitTime && (
+                          <button
+                            type="button"
+                            onClick={() => setNewVisitTime('')}
+                            className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-bold text-slate-400"
+                          >
+                            지우기
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        매장 주소 / 위치 <span className="text-slate-400 font-normal">(지도 길찾기용)</span>
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="예: 성수동 연무장길 12"
+                        value={newLocation}
+                        onChange={(e) => setNewLocation(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 text-sm bg-white"
+                      />
+                    </div>
+                  </div>
                 </div>
+              </div>
+
+              {/* 📋 매니저 상세 정보 (가이드라인 체크리스트 · 필수 키워드 · 메모 · 리뷰 URL) */}
+              <div className="bg-indigo-50/40 rounded-2xl border border-indigo-100 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowDetailFields(!showDetailFields)}
+                  className="w-full px-4 py-3 flex items-center justify-between text-xs font-extrabold text-indigo-800 hover:bg-indigo-50/80 transition"
+                >
+                  <span>📋 가이드라인 체크 · 필수 키워드 · 메모 · 리뷰 링크 (선택)</span>
+                  {showDetailFields ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                </button>
+                {showDetailFields && (
+                  <div className="px-4 pb-4 space-y-3 border-t border-indigo-100/80 pt-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">리뷰 가이드라인 체크항목</label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {GUIDELINE_PRESETS.map((preset) => {
+                          const active = newGuidelines.includes(preset.id);
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() =>
+                                setNewGuidelines((prev) =>
+                                  prev.includes(preset.id)
+                                    ? prev.filter((id) => id !== preset.id)
+                                    : [...prev, preset.id]
+                                )
+                              }
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                                active
+                                  ? 'bg-indigo-600 text-white border-indigo-600'
+                                  : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">필수 키워드 (쉼표로 구분)</label>
+                      <input
+                        type="text"
+                        placeholder="예: 성수동 맛집, 성수 화덕피자, 서울숲 데이트"
+                        value={newKeywords}
+                        onChange={(e) => setNewKeywords(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 text-xs bg-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">가이드 / 예약 메모</label>
+                      <textarea
+                        rows={2}
+                        placeholder="예: 주말 점심 불가, 2인 식사권 5만원 초과분 결제, 영수증 리뷰 추가"
+                        value={newMemo}
+                        onChange={(e) => setNewMemo(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 text-xs bg-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">작성한 리뷰 URL (완료 후 기록)</label>
+                      <input
+                        type="url"
+                        placeholder="https://blog.naver.com/..."
+                        value={newReviewUrl}
+                        onChange={(e) => setNewReviewUrl(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-indigo-500 text-xs bg-white"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* 가계부 정보 */}
@@ -3178,7 +2601,7 @@ export default function ExperienceDiary() {
             </div>
             <h3 className="text-lg font-bold text-slate-900 mb-1">일정을 삭제하시겠습니까?</h3>
             <p className="text-xs text-slate-500 mb-5 break-keep px-2">
-              <span className="font-bold text-slate-700">&apos;{deleteConfirmTarget.title}&apos;</span> 일정이 다이어리와 가계부에서 완전히 삭제됩니다.
+              <span className="font-bold text-slate-700">&apos;{deleteConfirmTarget.title}&apos;</span> 일정이 체험단 매니저와 가계부에서 완전히 삭제됩니다.
             </p>
             <div className="flex gap-2.5">
               <button
@@ -3498,7 +2921,7 @@ export default function ExperienceDiary() {
 
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                           <div>
-                            <span className="block text-[10px] font-bold text-indigo-600 mb-0.5">방문/시작일 (자동)</span>
+                            <span className="block text-[10px] font-bold text-indigo-600 mb-0.5">방문/수령일 (미정 시 비워두기)</span>
                             <input
                               type="date"
                               value={item.visitDate}
@@ -3551,6 +2974,55 @@ export default function ExperienceDiary() {
                               className="w-full px-2 py-1 rounded-lg border border-slate-200 font-bold text-blue-700"
                             />
                           </div>
+                        </div>
+
+                        {/* 매니저 자동 추출 결과 (유형 · 진행 단계 · 시간 · 주소 · 키워드 · 가이드) */}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <select
+                            value={item.campaignType || 'visit'}
+                            onChange={(e) => {
+                              const next = [...parsedPreviewList];
+                              next[idx] = { ...next[idx], campaignType: e.target.value as CampaignType };
+                              setParsedPreviewList(next);
+                            }}
+                            aria-label="캠페인 유형"
+                            className="px-2 py-0.5 rounded-md border border-indigo-200 bg-indigo-50 text-indigo-700 font-extrabold"
+                          >
+                            {CAMPAIGN_TYPE_OPTIONS.map((opt) => (
+                              <option key={opt.id} value={opt.id}>{opt.label}</option>
+                            ))}
+                          </select>
+                          {(() => {
+                            const st = resolveImportStatus(item);
+                            const meta = CAMPAIGN_STATUS_OPTIONS.find((o) => o.id === st);
+                            return (
+                              <span className={`px-2 py-0.5 rounded-md border font-extrabold ${meta?.badgeStyle || ''}`}>
+                                {meta?.label}
+                                {st === 'pending' && !item.visitDate ? ' · 방문일 미정' : ''}
+                              </span>
+                            );
+                          })()}
+                          {item.visitTime && (
+                            <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-bold">🕒 {item.visitTime}</span>
+                          )}
+                          {item.location && (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold truncate max-w-[180px]">
+                              📍 {item.location}
+                            </span>
+                          )}
+                          {item.keywords && (
+                            <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-100 font-bold truncate max-w-[220px]">
+                              🏷️ {item.keywords}
+                            </span>
+                          )}
+                          {(item.guidelines || []).map((gId) => {
+                            const preset = GUIDELINE_PRESETS.find((p) => p.id === gId);
+                            return preset ? (
+                              <span key={gId} className="px-2 py-0.5 rounded-md bg-white text-slate-600 border border-slate-200 font-bold">
+                                {preset.label}
+                              </span>
+                            ) : null;
+                          })}
                         </div>
 
                         {/* 원클릭 금액 & 날짜 빠른 조정 버튼 바 */}
@@ -3630,7 +3102,7 @@ export default function ExperienceDiary() {
                     className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-extrabold text-sm shadow-md flex items-center justify-center gap-2 transition active:scale-95"
                   >
                     <Zap size={16} />
-                    🎉 총 {parsedPreviewList.length}건 다이어리 & 가계부에 즉시 등록하기
+                    🎉 총 {parsedPreviewList.length}건 체험단 매니저 & 가계부에 즉시 등록하기
                   </button>
                 </div>
               )}
@@ -3665,6 +3137,17 @@ export default function ExperienceDiary() {
           </div>
         </div>
       )}
+
+      {/* ⚡ 카카오·구글 1초 회원가입/로그인 모달 */}
+      <QuickAuthModal
+        isOpen={isAuthModalOpen}
+        onClose={() => setIsAuthModalOpen(false)}
+        user={authUser}
+        providers={authProviders}
+        localScheduleCount={schedules.length}
+        onLogout={handleLogoutAuth}
+        onOpenSyncCodeModal={() => setIsSyncModalOpen(true)}
+      />
 
       {/* 📱 모바일 ↔ PC 간편 연동 모달 */}
       <SyncModal

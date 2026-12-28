@@ -143,14 +143,14 @@ export const DEFAULT_OG_BANNER_PRESETS: OgBannerPreset[] = [
   {
     id: 'diary',
     path: '/experience-diary',
-    categoryName: '체험단 다이어리',
-    emoji: '📓',
+    categoryName: '체험단 매니저',
+    emoji: '📋',
     badge: '체험단 블로거 전용 가계부·일정표',
     headlineLine1: '체험단 일정·마감·수익',
     headlineLine2: '캘린더 하나로 완벽 관리!',
     subtitle: '방문일·리뷰 마감 D-Day 알림부터 월간 절약 식비·혜택 금액 자동 합산까지',
     chips: ['리뷰 마감 D-Day 관리', '월간 절약 혜택 자동계산', 'QR 모바일↔PC 1초연동'],
-    ctaText: '체험단 다이어리 열기 →',
+    ctaText: '체험단 매니저 열기 →',
     highlightLabel: '마감 노쇼 방지',
     highlightValue: '스마트 일정',
     bgFrom: '#0f172a',
@@ -161,11 +161,11 @@ export const DEFAULT_OG_BANNER_PRESETS: OgBannerPreset[] = [
     ogImageFile: 'og-diary.png',
     promoCopies: {
       kakao:
-        '📓 체험단 당첨 문자 여기저기 흩어져서 마감 놓칠 뻔하셨죠?\n당첨 일정·리뷰 마감 D-Day·이번 달 방어한 식비/혜택 총액까지 한눈에 정리하는 무료 체험단 다이어리!\n👉 https://gifty.run/experience-diary?utm_source=kakao',
+        '📋 체험단 당첨 문자 여기저기 흩어져서 마감 놓칠 뻔하셨죠?\n당첨 일정·리뷰 마감 D-Day·이번 달 방어한 식비/혜택 총액까지 한눈에 정리하는 무료 체험단 매니저!\n👉 https://gifty.run/experience-diary?utm_source=kakao',
       blog:
-        '리뷰노트, 레뷰, 강남맛집 등 여러 플랫폼 체험단을 동시에 진행하다 보면 방문일과 리뷰 마감일을 헷갈리기 쉽습니다.\nGifty [체험단 다이어리]는 캘린더 일정 관리부터 월별 혜택 금액 자동 집계, PC↔모바일 QR 연동까지 무료로 지원합니다.\n▶ 무료 다이어리 쓰기: https://gifty.run/experience-diary?utm_source=naver',
+        '리뷰노트, 레뷰, 강남맛집 등 여러 플랫폼 체험단을 동시에 진행하다 보면 방문일과 리뷰 마감일을 헷갈리기 쉽습니다.\nGifty [체험단 매니저]는 캘린더 일정 관리부터 월별 혜택 금액 자동 집계, PC↔모바일 QR 연동까지 무료로 지원합니다.\n▶ 무료 체험단 매니저 열기: https://gifty.run/experience-diary?utm_source=naver',
       sns:
-        '체험단 마감 노쇼 원천 차단 📓✨\n당첨 일정 + 마감 D-Day + 이번 달 방어한 식비 자동 계산까지 무료!\n👉 https://gifty.run/experience-diary?utm_source=sns\n#체험단다이어리 #블로그체험단 #리뷰노트 #레뷰',
+        '체험단 마감 노쇼 원천 차단 📋✨\n당첨 일정 + 마감 D-Day + 이번 달 방어한 식비 자동 계산까지 무료!\n👉 https://gifty.run/experience-diary?utm_source=sns\n#체험단매니저 #블로그체험단 #리뷰노트 #레뷰',
     },
   },
   {
@@ -260,7 +260,7 @@ export const DEFAULT_OG_BANNER_PRESETS: OgBannerPreset[] = [
     badge: '서버 업로드 ZERO · 프라이버시 안심 설계',
     headlineLine1: '블로거를 위한 모든 무료 도구',
     headlineLine2: 'Gifty 올인원 크리에이터 툴킷',
-    subtitle: '움짤 변환·이웃 관리·SEO 진단·누끼따기·체험단 다이어리까지 평생 무료로',
+    subtitle: '움짤 변환·이웃 관리·SEO 진단·누끼따기·체험단 매니저까지 평생 무료로',
     chips: ['100% 브라우저 로컬처리', '가입·설치·워터마크 無', '블로거 필수 9대 도구'],
     ctaText: 'Gifty 서비스 소개 보기 →',
     highlightLabel: '올인원 무료 플랫폼',
@@ -273,9 +273,9 @@ export const DEFAULT_OG_BANNER_PRESETS: OgBannerPreset[] = [
     ogImageFile: 'og-about.png',
     promoCopies: {
       kakao:
-        '✨ 블로거라면 북마크 필수! 무료 올인원 툴킷 Gifty를 소개합니다.\n움짤 변환·AI 누끼따기·무소통 이웃 정리·블로그 SEO 진단·체험단 다이어리까지 가입 없이 100% 무료!\n👉 https://gifty.run/about?utm_source=kakao',
+        '✨ 블로거라면 북마크 필수! 무료 올인원 툴킷 Gifty를 소개합니다.\n움짤 변환·AI 누끼따기·무소통 이웃 정리·블로그 SEO 진단·체험단 매니저까지 가입 없이 100% 무료!\n👉 https://gifty.run/about?utm_source=kakao',
       blog:
-        '블로그 운영에 필요한 움짤 제작, 배경 제거(누끼), 스티커 제작, 이웃 소통 지표, 블로그 SEO 진단, 체험단 다이어리를 한곳에 모은 100% 무료 웹 플랫폼 Gifty를 소개합니다.\n모든 파일 변환이 브라우저 내에서 안전하게 처리되어 개인정보 유출 걱정 없이 바로 사용할 수 있습니다.\n▶ Gifty 자세히 보기: https://gifty.run/about?utm_source=naver',
+        '블로그 운영에 필요한 움짤 제작, 배경 제거(누끼), 스티커 제작, 이웃 소통 지표, 블로그 SEO 진단, 체험단 매니저를 한곳에 모은 100% 무료 웹 플랫폼 Gifty를 소개합니다.\n모든 파일 변환이 브라우저 내에서 안전하게 처리되어 개인정보 유출 걱정 없이 바로 사용할 수 있습니다.\n▶ Gifty 자세히 보기: https://gifty.run/about?utm_source=naver',
       sns:
         '블로거 필수 무료 툴 9가지를 한 번에 ✨\n움짤·누끼·스티커·이웃관리·SEO진단·체험단가계부 전부 무료!\n👉 https://gifty.run/about?utm_source=sns\n#Gifty #블로그필수사이트 #무료웹툴 #블로거추천',
     },

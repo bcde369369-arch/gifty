@@ -19,6 +19,7 @@ import {
 import { removeBackground } from '@imgly/background-removal';
 import CoupangBanner from '@/components/CoupangBanner';
 import CoupangSupportCard from '@/components/CoupangSupportCard';
+import NextStepWorkflow from '@/components/NextStepWorkflow';
 import { useSiteSettings } from '@/lib/settings';
 
 type StickerShape = 'pill' | 'SpeechBubble' | 'highlighter' | 'stamp' | 'nametag' | 'rating';
@@ -652,7 +653,7 @@ export default function StickerMakerPage() {
             <a href="/blog-lab" className="hover:text-indigo-600 transition-colors text-indigo-600 font-extrabold flex items-center gap-1">연구소(SEO) 🔬</a>
             <a href="/neighbor" className="hover:text-emerald-700 transition-colors text-emerald-600 font-extrabold flex items-center gap-1">이웃 소통 지표 📊</a>
             <a href="/community" className="hover:text-indigo-600 transition-colors text-slate-600 flex items-center gap-1">커뮤니티 💬</a>
-            <a href="/experience-diary" className="hover:text-indigo-600 transition-colors text-blue-600">체험단 다이어리 📓</a>
+            <a href="/experience-diary" className="hover:text-indigo-600 transition-colors text-blue-600">체험단 매니저 📋</a>
             <a href="/sticker" className="text-pink-600 font-extrabold hover:text-pink-700 transition-colors">블로그 스티커 🎨</a>
             <a href="/remove-bg" className="hover:text-indigo-600 transition-colors text-purple-600 font-extrabold">이미지 스튜디오 🎨</a>
           </div>
@@ -670,7 +671,7 @@ export default function StickerMakerPage() {
             <a href="/blog-lab" className="text-indigo-600 bg-indigo-50 p-3 rounded-xl font-black">연구소(SEO) 🔬</a>
             <a href="/neighbor" className="text-emerald-600 hover:bg-emerald-50 p-3 rounded-xl font-black">이웃 소통 지표 📊</a>
             <a href="/community" className="text-slate-700 hover:bg-slate-50 p-3 rounded-xl">커뮤니티 💬</a>
-            <a href="/experience-diary" className="text-blue-600 hover:bg-blue-50 p-3 rounded-xl">체험단 다이어리 📓</a>
+            <a href="/experience-diary" className="text-blue-600 hover:bg-blue-50 p-3 rounded-xl">체험단 매니저 📋</a>
             <a href="/sticker" className="text-pink-600 bg-pink-50 p-3 rounded-xl">블로그 스티커 🎨</a>
             <a href="/remove-bg" className="text-purple-600 hover:bg-purple-50 p-3 rounded-xl font-black">이미지 스튜디오 🎨</a>
           </div>
@@ -1264,6 +1265,14 @@ export default function StickerMakerPage() {
               </p>
             </Link>
           </div>
+        </section>
+
+        {/* 다음 블로거 워크플로우 연결 */}
+        <section className="mt-8">
+          <NextStepWorkflow
+            currentTool="sticker"
+            headline="스티커 완성! 블로그 포스팅 다음 단계로 바로 이어가세요"
+          />
         </section>
       </main>
     </div>

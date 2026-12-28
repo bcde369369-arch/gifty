@@ -1,4 +1,17 @@
 import type { Metadata } from 'next';
+import JsonLd from '@/components/JsonLd';
+
+const SCHEMA = {
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareApplication',
+  name: 'Gifty 블로그 연구소 (네이버·구글 SEO 진단)',
+  applicationCategory: 'BusinessApplication',
+  operatingSystem: 'Web',
+  url: 'https://gifty.run/blog-lab',
+  inLanguage: 'ko-KR',
+  description: '네이버 블로그 지수·검색 노출 순위·카테고리 일관성·구글 색인까지 30초 만에 무료로 진단하는 블로그 연구소.',
+  offers: { '@type': 'Offer', price: '0', priceCurrency: 'KRW' },
+};
 
 export const metadata: Metadata = {
   title: '블로그 연구소 (네이버·구글 SEO 진단) | Gifty',
@@ -21,5 +34,10 @@ export const metadata: Metadata = {
 };
 
 export default function BlogLabLayout({ children }: { children: React.ReactNode }) {
-  return children;
+  return (
+    <>
+      <JsonLd data={SCHEMA} />
+      {children}
+    </>
+  );
 }

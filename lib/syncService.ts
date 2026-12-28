@@ -1,5 +1,5 @@
 /**
- * 체험단 다이어리 모바일 <-> PC 6자리 간편 연동 서비스
+ * 체험단 매니저 모바일 <-> PC 6자리 간편 연동 서비스
  * 
  * - 회원가입/로그인 불필요
  * - [1순위 무결성]: QR 코드 자체에 암호화된 일정을 압축 인코딩하여 카메라 스캔 시 100% 즉시 연동 (서버 404 원천 차단)
@@ -81,34 +81,148 @@ export function getSyncEndpoint(): string {
   return DEFAULT_FIREBASE_URL;
 }
 
+const ENTRY_TYPE_ENCODE: Record<string, string> = { campaign: '', expense: 'e', income: 'i' };
+const ENTRY_TYPE_DECODE: Record<string, 'campaign' | 'expense' | 'income'> = {
+  '': 'campaign',
+  e: 'expense',
+  i: 'income',
+  campaign: 'campaign',
+  expense: 'expense',
+  income: 'income',
+};
+
+const STATUS_ENCODE: Record<string, string> = { pending: 'p', scheduled: 's', visited: 'v', completed: 'c' };
+const STATUS_DECODE: Record<string, 'pending' | 'scheduled' | 'visited' | 'completed'> = {
+  p: 'pending',
+  s: 'scheduled',
+  v: 'visited',
+  c: 'completed',
+  pending: 'pending',
+  scheduled: 'scheduled',
+  visited: 'visited',
+  completed: 'completed',
+};
+
+const CTYPE_ENCODE: Record<string, string> = { visit: '', delivery: 'd', press: 'p', sns: 's' };
+const CTYPE_DECODE: Record<string, 'visit' | 'delivery' | 'press' | 'sns'> = {
+  '': 'visit',
+  d: 'delivery',
+  p: 'press',
+  s: 'sns',
+  visit: 'visit',
+  delivery: 'delivery',
+  press: 'press',
+  sns: 'sns',
+};
+
+/** QR 코드에 안정적으로 담을 수 있는 압축 데이터 최대 길이 (스마트폰 카메라 인식 한계 고려) */
+export const QR_SYNC_MAX_LENGTH = 1200;
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnySchedule = any;
+
+/** level 0: 전체 필드 / level 1: 메모·리뷰URL·주소·체크완료 제외 / level 2: 핵심 필드만 */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function buildCompressedRow(item: AnySchedule, level: 0 | 1 | 2): (string | number)[] {
+  const row: (string | number)[] = [
+    item.id || '',
+    item.title || '',
+    item.platform || '',
+    item.visitDate || '',
+    item.deadlineDate || '',
+    item.benefitAmount || 0,
+    item.cashAmount || 0,
+    item.extraExpense || 0,
+    item.isCompleted ? 1 : 0,
+    ENTRY_TYPE_ENCODE[item.entryType || 'campaign'] ?? '',
+    item.status ? (STATUS_ENCODE[item.status] ?? '') : '',
+    CTYPE_ENCODE[item.campaignType || 'visit'] ?? '',
+    item.visitTime || '',
+    level === 0 ? item.location || '' : '',
+    level <= 1 ? item.keywords || '' : '',
+    level <= 1 && Array.isArray(item.guidelines) ? item.guidelines.join(',') : '',
+    level === 0 && Array.isArray(item.completedGuidelines) ? item.completedGuidelines.join(',') : '',
+    level === 0 ? item.memo || '' : '',
+    level === 0 ? item.reviewUrl || '' : '',
+    item.category || '',
+  ];
+  while (row.length > 9 && row[row.length - 1] === '') {
+    row.pop();
+  }
+  return row;
+}
+
+function encodeRows(rows: (string | number)[][]): string {
+  return btoa(unescape(encodeURIComponent(JSON.stringify(rows))));
+}
+
+/**
+ * QR 코드 용량 한도 안에서 최대한 많은 일정을 압축 (미완료 체험단 우선 → 최신순)
+ * - 한도를 넘으면 메모 등 부가 필드부터 줄이고, 그래도 넘치면 담을 수 있는 건수만 담습니다.
+ */
+export function compressSchedulesWithMeta(
+  schedules: unknown[],
+  maxLength = QR_SYNC_MAX_LENGTH
+): { data: string; included: number; total: number; isPartial: boolean } {
+  const total = Array.isArray(schedules) ? schedules.length : 0;
+  try {
+    if (!Array.isArray(schedules) || total === 0) {
+      return { data: '', included: 0, total, isPartial: false };
+    }
+
+    const isOpenCampaign = (s: AnySchedule) =>
+      (s.entryType || 'campaign') === 'campaign' && !s.isCompleted && s.status !== 'completed';
+    const prioritized = [...(schedules as AnySchedule[])].sort((a, b) => {
+      const aOpen = isOpenCampaign(a);
+      const bOpen = isOpenCampaign(b);
+      if (aOpen !== bOpen) return aOpen ? -1 : 1;
+      if (aOpen) return String(a.deadlineDate || '').localeCompare(String(b.deadlineDate || ''));
+      return String(b.visitDate || b.deadlineDate || '').localeCompare(String(a.visitDate || a.deadlineDate || ''));
+    });
+
+    for (const level of [0, 1, 2] as const) {
+      const full = encodeRows(prioritized.map((s) => buildCompressedRow(s, level)));
+      if (full.length <= maxLength) {
+        return { data: full, included: total, total, isPartial: false };
+      }
+    }
+
+    // 핵심 필드만으로도 넘치면 우선순위 순으로 담을 수 있는 만큼만 담기
+    const rows: (string | number)[][] = [];
+    let encoded = '';
+    for (const s of prioritized) {
+      const nextRows = [...rows, buildCompressedRow(s, 2)];
+      const nextEncoded = encodeRows(nextRows);
+      if (nextEncoded.length > maxLength) break;
+      rows.push(nextRows[nextRows.length - 1]);
+      encoded = nextEncoded;
+    }
+    return { data: encoded, included: rows.length, total, isPartial: true };
+  } catch {
+    return { data: '', included: 0, total, isPartial: total > 0 };
+  }
+}
+
 /**
  * 일정을 초경량 배열로 압축하여 QR 코드 URL에 실어 보내는 무결성 함수
- * (외부 서버가 전혀 필요 없어 404 에러가 원천적으로 불가능)
+ * (외부 서버가 전혀 필요 없어 404 에러가 원천적으로 불가능 / 체험단 매니저 확장 필드 포함)
  */
 export function compressSchedules(schedules: unknown[]): string {
+  return compressSchedulesWithMeta(schedules).data;
+}
+
+/** (구버전 호환용) 제한 없이 전체 필드를 압축 */
+export function compressSchedulesUnlimited(schedules: unknown[]): string {
   try {
     if (!Array.isArray(schedules) || schedules.length === 0) return '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const minified = schedules.slice(0, 50).map((item: any) => [
-      item.id || '',
-      item.title || '',
-      item.platform || '',
-      item.visitDate || '',
-      item.deadlineDate || '',
-      item.benefitAmount || 0,
-      item.cashAmount || 0,
-      item.extraExpense || 0,
-      item.isCompleted ? 1 : 0,
-    ]);
-    const json = JSON.stringify(minified);
-    return btoa(unescape(encodeURIComponent(json)));
+    return encodeRows((schedules as AnySchedule[]).map((item) => buildCompressedRow(item, 0)));
   } catch {
     return '';
   }
 }
 
 /**
- * QR 코드 URL에서 초경량 압축 일정 복원
+ * QR 코드 URL에서 초경량 압축 일정 복원 (구버전 9필드 & 신버전 확장필드 모두 100% 호환)
  */
 export function decompressSchedules(compressed: string): unknown[] | null {
   try {
@@ -117,17 +231,35 @@ export function decompressSchedules(compressed: string): unknown[] | null {
     const minified = JSON.parse(json);
     if (!Array.isArray(minified)) return null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return minified.map((arr: any) => ({
-      id: arr[0],
-      title: arr[1],
-      platform: arr[2] || undefined,
-      visitDate: arr[3] || '',
-      deadlineDate: arr[4] || '',
-      benefitAmount: arr[5] || 0,
-      cashAmount: arr[6] || 0,
-      extraExpense: arr[7] || 0,
-      isCompleted: arr[8] === 1,
-    }));
+    return minified.map((arr: any) => {
+      const entryType = arr[9] ? (ENTRY_TYPE_DECODE[String(arr[9])] || 'campaign') : 'campaign';
+      const status = arr[10] ? STATUS_DECODE[String(arr[10])] : undefined;
+      const campaignType = arr[11] ? (CTYPE_DECODE[String(arr[11])] || 'visit') : undefined;
+      const guidelines = typeof arr[15] === 'string' && arr[15] ? arr[15].split(',').filter(Boolean) : undefined;
+      const completedGuidelines = typeof arr[16] === 'string' && arr[16] ? arr[16].split(',').filter(Boolean) : undefined;
+      return {
+        id: arr[0],
+        title: arr[1],
+        platform: arr[2] || undefined,
+        visitDate: arr[3] || '',
+        deadlineDate: arr[4] || '',
+        benefitAmount: arr[5] || 0,
+        cashAmount: arr[6] || 0,
+        extraExpense: arr[7] || 0,
+        isCompleted: arr[8] === 1,
+        entryType,
+        ...(status ? { status } : {}),
+        ...(campaignType ? { campaignType } : {}),
+        ...(arr[12] ? { visitTime: String(arr[12]) } : {}),
+        ...(arr[13] ? { location: String(arr[13]) } : {}),
+        ...(arr[14] ? { keywords: String(arr[14]) } : {}),
+        ...(guidelines ? { guidelines } : {}),
+        ...(completedGuidelines ? { completedGuidelines } : {}),
+        ...(arr[17] ? { memo: String(arr[17]) } : {}),
+        ...(arr[18] ? { reviewUrl: String(arr[18]) } : {}),
+        ...(arr[19] ? { category: String(arr[19]) } : {}),
+      };
+    });
   } catch {
     return null;
   }
@@ -174,7 +306,7 @@ function decryptPayload<T>(cipher: string, code: string): T | null {
 }
 
 /**
- * 클라우드에 다이어리 데이터 업로드 (동기화 푸시)
+ * 클라우드에 체험단 매니저 데이터 업로드 (동기화 푸시)
  */
 export async function pushSchedulesToCloud(
   schedules: unknown[],
@@ -230,7 +362,7 @@ export async function pushSchedulesToCloud(
 }
 
 /**
- * 클라우드에서 다이어리 데이터 다운로드 (동기화 풀)
+ * 클라우드에서 체험단 매니저 데이터 다운로드 (동기화 풀)
  */
 export async function pullSchedulesFromCloud<T = unknown[]>(
   syncCode: string
@@ -284,5 +416,71 @@ export async function pullSchedulesFromCloud<T = unknown[]>(
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : '네트워크 오류';
     return { success: false, data: null, message: `불러오기 실패: ${msg}` };
+  }
+}
+
+function sanitizeUidForFirebase(uid: string): string {
+  return uid.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+/**
+ * 1초 로그인(카카오/구글) 계정 기반 클라우드 저장
+ */
+export async function pushUserSchedulesToCloud(
+  data: unknown,
+  uid: string
+): Promise<{ success: boolean }> {
+  const safeUid = sanitizeUidForFirebase(uid);
+  const endpoint = getSyncEndpoint();
+  if (!endpoint || !safeUid) return { success: false };
+
+  try {
+    const nowIso = new Date().toISOString();
+    const res = await fetch(`${endpoint}/gifty_users/${safeUid}/diary.json`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        uid: safeUid,
+        updatedAt: nowIso,
+        data,
+      }),
+    });
+    if (!res.ok) return { success: false };
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(SYNC_STORAGE_KEYS.LAST_SYNCED, nowIso);
+    }
+    return { success: true };
+  } catch {
+    return { success: false };
+  }
+}
+
+/**
+ * 1초 로그인(카카오/구글) 계정 기반 클라우드 불러오기
+ */
+export async function pullUserSchedulesFromCloud<T = unknown[]>(
+  uid: string
+): Promise<{ success: boolean; data: T | null; updatedAt?: string }> {
+  const safeUid = sanitizeUidForFirebase(uid);
+  const endpoint = getSyncEndpoint();
+  if (!endpoint || !safeUid) return { success: false, data: null };
+
+  try {
+    const res = await fetch(`${endpoint}/gifty_users/${safeUid}/diary.json?t=${Date.now()}`, {
+      cache: 'no-store',
+    });
+    if (!res.ok) return { success: false, data: null };
+    const payload = await res.json();
+    if (!payload || !Array.isArray(payload.data)) {
+      return { success: true, data: [] as unknown as T };
+    }
+    return {
+      success: true,
+      data: payload.data as T,
+      updatedAt: payload.updatedAt,
+    };
+  } catch {
+    return { success: false, data: null };
   }
 }

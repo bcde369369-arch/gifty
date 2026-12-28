@@ -1,5 +1,26 @@
 import './globals.css';
 import Analytics from '@/components/Analytics';
+import JsonLd from '@/components/JsonLd';
+
+const SITE_SCHEMA = [
+  {
+    '@context': 'https://schema.org',
+    '@type': 'WebSite',
+    name: 'Gifty',
+    alternateName: ['기프티', 'Gifty 움짤 변환기', 'Gifty 블로그 도구'],
+    url: 'https://gifty.run',
+    inLanguage: 'ko-KR',
+    description:
+      '가입 없이 브라우저에서 바로 동영상을 고화질 GIF·WebP로 변환하고, AI 누끼따기·블로그 SEO 진단·이웃 소통·체험단 일정을 무료로 관리하는 블로거 올인원 웹 도구.',
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'Organization',
+    name: 'Gifty',
+    url: 'https://gifty.run',
+    logo: 'https://gifty.run/og/og-home.png',
+  },
+];
 
 export const metadata = {
   metadataBase: new URL('https://gifty.run'),
@@ -56,6 +77,7 @@ export default function RootLayout({
         ></script>
       </head>
       <body>
+        <JsonLd data={SITE_SCHEMA} />
         {children}
         <PWAInstallPrompt />
         <Analytics />

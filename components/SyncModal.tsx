@@ -26,7 +26,7 @@ import {
   pushSchedulesToCloud,
   pullSchedulesFromCloud,
   getLastSyncedTime,
-  compressSchedules,
+  compressSchedulesWithMeta,
 } from '@/lib/syncService';
 
 interface SyncModalProps {
@@ -180,8 +180,11 @@ export default function SyncModal({
 
   // 모바일 접속용 원클릭 URL & QR 코드 이미지 (일정 데이터를 압축 인코딩하여 서버 없이도 100% 즉시 전송)
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://gifty.kr';
-  const compressedData = compressSchedules(currentSchedules);
-  const dataQuery = compressedData ? `&syncData=${encodeURIComponent(compressedData)}` : '';
+  const qrMeta = compressSchedulesWithMeta(currentSchedules);
+  const compressedData = qrMeta.data;
+  const dataQuery = compressedData
+    ? `&syncData=${encodeURIComponent(compressedData)}${qrMeta.isPartial ? '&syncPartial=1' : ''}`
+    : '';
   const autoConnectUrl = activeCode ? `${origin}/experience-diary?syncCode=${activeCode}${dataQuery}` : '';
   const qrImageUrl = activeCode
     ? `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(autoConnectUrl)}`
@@ -204,7 +207,7 @@ export default function SyncModal({
                 </span>
               </h3>
               <p className="text-xs text-slate-500">
-                6자리 코드로 언제 어디서나 다이어리를 동기화하세요
+                6자리 코드로 언제 어디서나 체험단 매니저를 동기화하세요
               </p>
             </div>
           </div>
@@ -298,6 +301,12 @@ export default function SyncModal({
                     <p className="text-xs text-indigo-600 font-medium mt-3">
                       스마트폰 기본 카메라 앱으로 비춰보세요!
                     </p>
+                    {qrMeta.isPartial && (
+                      <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mt-2 leading-relaxed">
+                        일정이 많아 QR에는 우선순위 {qrMeta.included}/{qrMeta.total}건만 담았어요.
+                        나머지 일정은 연동 직후 클라우드에서 자동으로 받아옵니다.
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -397,7 +406,7 @@ export default function SyncModal({
                       새 연동 코드 발급하기 (PC에서 시작할 때)
                     </h4>
                     <p className="text-xs text-slate-500 mt-1">
-                      현재 기기의 다이어리 일정을 클라우드에 올리고, 모바일에서 접속할 수 있는 새 6자리 코드를 생성합니다.
+                      현재 기기의 체험단 매니저 일정을 클라우드에 올리고, 모바일에서 접속할 수 있는 새 6자리 코드를 생성합니다.
                     </p>
                     <button
                       onClick={handleGenerateAndUpload}

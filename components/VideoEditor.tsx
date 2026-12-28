@@ -27,10 +27,14 @@ import {
 import { useSiteSettings } from '@/lib/settings';
 import CoupangBanner from '@/components/CoupangBanner';
 import CoupangSupportCard from '@/components/CoupangSupportCard';
+import NextStepWorkflow from '@/components/NextStepWorkflow';
+import { MicroToolPreset } from '@/lib/microToolsData';
+import { recordWorkspaceActivity } from '@/lib/workspaceHistory';
 
 interface VideoEditorProps {
   videoFile: File;
   onReset: () => void;
+  initialPreset?: MicroToolPreset;
 }
 
 interface SubtitlePreset {
@@ -106,7 +110,7 @@ const SUBTITLE_PRESETS: SubtitlePreset[] = [
   },
 ];
 
-export default function VideoEditor({ videoFile, onReset }: VideoEditorProps) {
+export default function VideoEditor({ videoFile, onReset, initialPreset }: VideoEditorProps) {
   const { settings, isLoaded } = useSiteSettings();
   const videoRef = useRef<HTMLVideoElement>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
@@ -128,7 +132,9 @@ export default function VideoEditor({ videoFile, onReset }: VideoEditorProps) {
     windowLength: number;
   } | null>(null);
 
-  const [quality, setQuality] = useState<'high' | 'normal' | 'community' | 'low'>('normal');
+  const [quality, setQuality] = useState<'high' | 'normal' | 'community' | 'low'>(
+    initialPreset?.quality ?? 'normal'
+  );
   const [textOverlay, setTextOverlay] = useState<string>('');
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>('variety-yellow');
   const [showCustomTextDetail, setShowCustomTextDetail] = useState<boolean>(false);
@@ -150,9 +156,13 @@ export default function VideoEditor({ videoFile, onReset }: VideoEditorProps) {
   };
 
   const [playbackSpeed, setPlaybackSpeed] = useState<string>('1.0');
-  const [isBoomerang, setIsBoomerang] = useState<boolean>(false);
-  const [smart20mbCompress, setSmart20mbCompress] = useState<boolean>(true);
-  const [hdrToneMapMode, setHdrToneMapMode] = useState<HdrToneMapMode>('auto');
+  const [isBoomerang, setIsBoomerang] = useState<boolean>(initialPreset?.boomerang ?? false);
+  const [smart20mbCompress, setSmart20mbCompress] = useState<boolean>(
+    initialPreset?.smart20mb ?? true
+  );
+  const [hdrToneMapMode, setHdrToneMapMode] = useState<HdrToneMapMode>(
+    initialPreset?.hdrToneMap ?? 'auto'
+  );
   const [videoFilter, setVideoFilter] = useState<'none' | 'grayscale' | 'sepia' | 'bright'>('none');
   const [watermarkType, setWatermarkType] = useState<'text' | 'image'>('text');
   const [textWatermark, setTextWatermark] = useState<string>('');
@@ -804,6 +814,14 @@ export default function VideoEditor({ videoFile, onReset }: VideoEditorProps) {
       setWebpSize(result.webpSize || null);
       setHdrCorrected(!!result.hdrCorrected);
       setHdrReason(result.hdrReason || '');
+      recordWorkspaceActivity({
+        tool: 'gif',
+        label: videoFile.name || '움짤 변환',
+        detail: `GIF ${(result.size / (1024 * 1024)).toFixed(2)}MB${
+          result.webpSize ? ` · WebP ${(result.webpSize / (1024 * 1024)).toFixed(2)}MB` : ''
+        }`,
+        href: typeof window !== 'undefined' ? window.location.pathname : '/',
+      });
     } catch (error: unknown) {
       console.error('Conversion failed', error);
       const errorMessage = error instanceof Error ? error.message : '알 수 없는 오류';
@@ -2100,6 +2118,13 @@ export default function VideoEditor({ videoFile, onReset }: VideoEditorProps) {
             <Copy size={18} />
             네이버 블로그용 출처 문구 복사 (추천✨)
           </button>
+
+          {/* 다음 워크플로우 연결 (블로거 생태계 Cross-Pollination) */}
+          <NextStepWorkflow
+            currentTool="gif"
+            headline="움짤 완성! 블로그 포스팅 다음 단계로 바로 이어가세요"
+            className="mt-3"
+          />
 
           {/* 블로그 촬영 장비 추천 & 서버 응원 쿠팡 위젯 */}
           <CoupangSupportCard category="gif" className="mt-4" />

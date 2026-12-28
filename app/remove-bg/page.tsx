@@ -4,6 +4,8 @@
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import NextStepWorkflow from '@/components/NextStepWorkflow';
+import { recordWorkspaceActivity } from '@/lib/workspaceHistory';
 import {
   Sparkles,
   ArrowLeft,
@@ -752,6 +754,12 @@ export default function ImageStudioPage() {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+    recordWorkspaceActivity({
+      tool: 'remove-bg',
+      label: 'AI 누끼따기 이미지 저장',
+      detail: `${ext.toUpperCase()} 투명 배경 완료`,
+      href: '/remove-bg',
+    });
   };
 
   const handleCopyClipboard = async () => {
@@ -2185,7 +2193,7 @@ export default function ImageStudioPage() {
             <Link href="/blog-lab" className="hover:text-indigo-600 transition-colors text-indigo-600 font-extrabold flex items-center gap-1">연구소(SEO) 🔬</Link>
             <Link href="/neighbor" className="hover:text-emerald-700 transition-colors text-emerald-600 font-extrabold flex items-center gap-1">이웃 소통 지표 📊</Link>
             <Link href="/community" className="hover:text-indigo-600 transition-colors text-slate-600 flex items-center gap-1">커뮤니티 💬</Link>
-            <Link href="/experience-diary" className="hover:text-indigo-600 transition-colors text-blue-600">체험단 다이어리 📓</Link>
+            <Link href="/experience-diary" className="hover:text-indigo-600 transition-colors text-blue-600">체험단 매니저 📋</Link>
             <Link href="/sticker" className="hover:text-pink-700 transition-colors text-pink-600 font-extrabold">블로그 스티커 🎨</Link>
             <Link href="/remove-bg" className="text-purple-600 font-extrabold flex items-center gap-1 bg-purple-50 px-3 py-1.5 rounded-xl border border-purple-200">
               이미지 스튜디오 🎨
@@ -2206,7 +2214,7 @@ export default function ImageStudioPage() {
             <Link href="/blog-lab" className="text-indigo-600 bg-indigo-50 p-3 rounded-xl font-black">연구소(SEO) 🔬</Link>
             <Link href="/neighbor" className="text-emerald-600 hover:bg-emerald-50 p-3 rounded-xl font-black">이웃 소통 지표 📊</Link>
             <Link href="/community" className="text-slate-700 hover:bg-slate-50 p-3 rounded-xl">커뮤니티 💬</Link>
-            <Link href="/experience-diary" className="text-blue-600 hover:bg-blue-50 p-3 rounded-xl">체험단 다이어리 📓</Link>
+            <Link href="/experience-diary" className="text-blue-600 hover:bg-blue-50 p-3 rounded-xl">체험단 매니저 📋</Link>
             <Link href="/sticker" className="text-pink-600 hover:bg-pink-50 p-3 rounded-xl">블로그 스티커 🎨</Link>
             <Link href="/remove-bg" className="text-purple-600 bg-purple-50 p-3 rounded-xl font-black">이미지 스튜디오 🎨</Link>
           </div>
@@ -4408,6 +4416,14 @@ export default function ImageStudioPage() {
             )}
           </div>
         )}
+
+        {/* 다음 블로거 워크플로우 연결 */}
+        <div className="w-full max-w-4xl mx-auto mt-8">
+          <NextStepWorkflow
+            currentTool="remove-bg"
+            headline="누끼 완성! 블로그 포스팅 다음 단계로 바로 이어가세요"
+          />
+        </div>
 
         {/* 하단 추천 상품 / 소품 배너 */}
         <div className="w-full max-w-4xl mx-auto mt-8">

@@ -1454,7 +1454,7 @@ export default function NeighborAnalyticsPage() {
               블로그 스티커 🎨
             </Link>
             <Link href="/experience-diary" className="text-blue-600 font-bold hover:text-blue-700 transition-colors">
-              체험단 다이어리 📓
+              체험단 매니저 📋
             </Link>
             <Link href="/community" className="hover:text-indigo-600 transition-colors">
               커뮤니티 💬
@@ -1481,7 +1481,7 @@ export default function NeighborAnalyticsPage() {
               이웃 소통 지표 📊
             </Link>
             <Link href="/sticker" className="py-2 text-pink-600">블로그 스티커 🎨</Link>
-            <Link href="/experience-diary" className="py-2 text-blue-600">체험단 다이어리 📓</Link>
+            <Link href="/experience-diary" className="py-2 text-blue-600">체험단 매니저 📋</Link>
             <Link href="/community" className="py-2 text-slate-700">커뮤니티 💬</Link>
             <Link href="/remove-bg" className="py-2 text-purple-600 font-black">이미지 스튜디오 🎨</Link>
           </div>
@@ -3481,7 +3481,7 @@ export default function NeighborAnalyticsPage() {
             <Link href="/" className="hover:text-white">홈</Link>
             <Link href="/neighbor" className="text-emerald-400 hover:text-white font-bold">이웃 소통 지표</Link>
             <Link href="/sticker" className="hover:text-white">블로그 스티커</Link>
-            <Link href="/experience-diary" className="hover:text-white">체험단 다이어리</Link>
+            <Link href="/experience-diary" className="hover:text-white">체험단 매니저</Link>
             <Link href="/community" className="hover:text-white">커뮤니티</Link>
           </div>
         </div>

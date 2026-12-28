@@ -1,12 +1,122 @@
+export type CampaignType = 'visit' | 'delivery' | 'press' | 'sns';
+export type CampaignStatus = 'pending' | 'scheduled' | 'visited' | 'completed';
+
 export interface ParsedCampaign {
   title: string;
   platform: string;
   visitDate: string;
+  visitTime?: string;
   deadlineDate: string;
   benefitAmount: number;
   cashAmount: number;
+  campaignType?: CampaignType;
+  suggestedStatus?: CampaignStatus;
+  location?: string;
+  keywords?: string;
+  guidelines?: string[];
   confidence: 'high' | 'medium';
 }
+
+export const CAMPAIGN_TYPE_OPTIONS: {
+  id: CampaignType;
+  label: string;
+  shortLabel: string;
+  icon: string;
+  dateLabel: string;
+  badgeStyle: string;
+}[] = [
+  {
+    id: 'visit',
+    label: '🍽️ 방문형',
+    shortLabel: '방문형',
+    icon: '🍽️',
+    dateLabel: '방문일',
+    badgeStyle: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  },
+  {
+    id: 'delivery',
+    label: '📦 배송형',
+    shortLabel: '배송형',
+    icon: '📦',
+    dateLabel: '수령일',
+    badgeStyle: 'bg-amber-50 text-amber-800 border-amber-200',
+  },
+  {
+    id: 'press',
+    label: '✍️ 기자단',
+    shortLabel: '기자단',
+    icon: '✍️',
+    dateLabel: '시작일',
+    badgeStyle: 'bg-sky-50 text-sky-700 border-sky-200',
+  },
+  {
+    id: 'sns',
+    label: '📸 인스타·클립',
+    shortLabel: 'SNS',
+    icon: '📸',
+    dateLabel: '촬영/시작일',
+    badgeStyle: 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200',
+  },
+];
+
+export const CAMPAIGN_STATUS_OPTIONS: {
+  id: CampaignStatus;
+  label: string;
+  shortLabel: string;
+  icon: string;
+  nextLabel?: string;
+  nextStatus?: CampaignStatus;
+  badgeStyle: string;
+  columnStyle: string;
+}[] = [
+  {
+    id: 'pending',
+    label: '📞 예약/수령 전',
+    shortLabel: '예약 전',
+    icon: '📞',
+    nextLabel: '일정 확정 →',
+    nextStatus: 'scheduled',
+    badgeStyle: 'bg-violet-50 text-violet-700 border-violet-200',
+    columnStyle: 'border-violet-200 bg-violet-50/40',
+  },
+  {
+    id: 'scheduled',
+    label: '📍 방문/수령 예정',
+    shortLabel: '방문 예정',
+    icon: '📍',
+    nextLabel: '방문·수령 완료 →',
+    nextStatus: 'visited',
+    badgeStyle: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+    columnStyle: 'border-indigo-200 bg-indigo-50/40',
+  },
+  {
+    id: 'visited',
+    label: '✍️ 리뷰 작성 대기',
+    shortLabel: '리뷰 대기',
+    icon: '✍️',
+    nextLabel: '리뷰 완료 ✔',
+    nextStatus: 'completed',
+    badgeStyle: 'bg-amber-50 text-amber-800 border-amber-200',
+    columnStyle: 'border-amber-200 bg-amber-50/40',
+  },
+  {
+    id: 'completed',
+    label: '✅ 리뷰 완료',
+    shortLabel: '완료됨',
+    icon: '✅',
+    badgeStyle: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    columnStyle: 'border-emerald-200 bg-emerald-50/40',
+  },
+];
+
+export const GUIDELINE_PRESETS: { id: string; label: string; shortLabel: string }[] = [
+  { id: 'photos', label: '📸 사진 15장+', shortLabel: '사진' },
+  { id: 'gif', label: '🎬 움짤/동영상', shortLabel: '움짤/영상' },
+  { id: 'map', label: '🗺️ 네이버 지도', shortLabel: '지도' },
+  { id: 'keywords', label: '🏷️ 필수 키워드', shortLabel: '키워드' },
+  { id: 'sponsor', label: '📌 스폰서 배너', shortLabel: '배너' },
+  { id: 'receipt', label: '🧾 영수증/클립', shortLabel: '영수증/클립' },
+];
 
 const HEADER_TAG_REGEX = /^\[(리뷰노트|레뷰|REVU|강남맛집|디너의여왕|포포몬|POPOMON|미블|포블로그|서울오빠|슈퍼멤버스|오마이블로그|클립|링블|체리뷰|Web발신|알림톡|안내|당첨|선정)\]/i;
 
@@ -200,33 +310,27 @@ export function parseSingleCampaignBlock(rawBlock: string): ParsedCampaign | nul
     }
   }
 
-  // 2. 시작날짜(visitDate) 및 마감일(deadlineDate) 스마트 추출
+  // 2. 확정 방문/예약일(visitDate) 및 마감일(deadlineDate) 스마트 추출
   let deadlineDate = '';
   let visitDate = '';
   let explicitVisitDate = '';
 
   for (const line of lines) {
     const isDeadlineLine = /(?:마감|등록\s*기간|작성\s*기간|제출\s*기한|리뷰\s*기간|콘텐츠\s*등록|기간|까지|D-\d)/i.test(line);
-    const isVisitLine = /(?:방문\s*일|예약\s*일|방문\s*예정|체크인|체험\s*일)/i.test(line);
+    const isVisitLine = /(?:방문\s*일|방문\s*예약\s*일|예약\s*일|방문\s*예정|체크인|체험\s*일|수령\s*일)/i.test(line);
+    const isRangeLine = /[~～]/.test(line);
 
     const dates = extractDatesFromLine(line);
     if (dates.length > 0) {
-      if (isVisitLine) {
+      if (isVisitLine && !isRangeLine) {
         explicitVisitDate = dates[0];
-        // "방문 및 리뷰마감일 : 10.25 ~ 11.07" 같이 한 줄에 기간이 있는 경우
         if (dates.length >= 2 && !deadlineDate) {
           deadlineDate = dates[dates.length - 1];
         }
-      } else if (isDeadlineLine) {
-        // 기간(예: 10.25 ~ 11.08)이면 앞 날짜는 시작일, 뒤 날짜는 마감일로 자동 지정!
-        if (dates.length >= 2 && !visitDate) {
-          visitDate = dates[0];
-        }
+      } else if (isDeadlineLine || isRangeLine) {
+        // 기간(예: 10.25 ~ 11.08)은 체험 가능 구간이므로 마감일만 확정, 방문일은 미확정(예약 전)으로 유지
         deadlineDate = dates[dates.length - 1];
       } else {
-        if (dates.length >= 2 && !visitDate) {
-          visitDate = dates[0];
-        }
         if (!deadlineDate) {
           deadlineDate = dates[dates.length - 1];
         }
@@ -238,14 +342,9 @@ export function parseSingleCampaignBlock(rawBlock: string): ParsedCampaign | nul
     visitDate = explicitVisitDate;
   }
 
-  // 시작날짜가 텍스트에 없으면 '오늘 날짜(당첨 등록일)'로 기본 자동 세팅
-  if (!visitDate) {
-    visitDate = toDateInputString(new Date());
-  }
-
-  // 마감일이 없으면 시작날짜 기준 +10일로 자동 세팅
+  // 마감일이 없으면 방문일(또는 오늘) 기준 +10일로 자동 세팅
   if (!deadlineDate) {
-    deadlineDate = getOffsetDateString(10, visitDate);
+    deadlineDate = getOffsetDateString(10, visitDate || undefined);
   }
 
   // 3. 제공 혜택(benefitAmount) 및 원고료/포인트(cashAmount) 추출
@@ -289,13 +388,77 @@ export function parseSingleCampaignBlock(rawBlock: string): ParsedCampaign | nul
     title = `${platform} 당첨 캠페인`;
   }
 
+  // 4. 캠페인 유형 자동 감지 (방문형 / 배송형 / 기자단 / 인스타·클립)
+  let campaignType: CampaignType = 'visit';
+  if (/(?:배송|택배|제품\s*협찬|상품\s*발송|운송장|수령)/i.test(cleaned)) {
+    campaignType = 'delivery';
+  } else if (/(?:기자단|원고\s*작성|원고\s*제공|비방문)/i.test(cleaned)) {
+    campaignType = 'press';
+  } else if (/(?:인스타|릴스|클립|쇼츠|숏폼|틱톡|피드\s*업로드)/i.test(cleaned)) {
+    campaignType = 'sns';
+  }
+
+  // 5. 방문 시간 자동 추출 (예: 18:30, 오후 6시 30분, 19시)
+  let visitTime = '';
+  for (const line of lines) {
+    const colonTime = line.match(/\b([01]?\d|2[0-3]):([0-5]\d)\b/);
+    if (colonTime) {
+      visitTime = `${String(parseInt(colonTime[1], 10)).padStart(2, '0')}:${colonTime[2]}`;
+      break;
+    }
+    const korTime = line.match(/(오전|오후)?\s*(\d{1,2})시(?:\s*(\d{1,2})분)?/);
+    if (korTime && /(?:방문|예약|시간|체크인|오전|오후)/i.test(line)) {
+      let hh = parseInt(korTime[2], 10);
+      const mm = korTime[3] ? parseInt(korTime[3], 10) : 0;
+      if (korTime[1] === '오후' && hh < 12) hh += 12;
+      if (korTime[1] === '오전' && hh === 12) hh = 0;
+      if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+        visitTime = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+        break;
+      }
+    }
+  }
+
+  // 6. 주소/위치 & 필수 키워드 자동 추출
+  let location = '';
+  let keywords = '';
+  for (const line of lines) {
+    if (!location) {
+      const locMatch = line.match(/^(?:[■▶▷•*-]\s*)?(?:주소|위치|매장\s*주소|방문\s*위치|오시는\s*길)\s*[:：-]\s*(.+)$/i);
+      if (locMatch && locMatch[1].trim().length >= 2) {
+        location = locMatch[1].trim();
+      }
+    }
+    if (!keywords) {
+      const kwMatch = line.match(/^(?:[■▶▷•*-]\s*)?(?:필수\s*키워드|키워드|메인\s*키워드|해시태그)\s*[:：-]\s*(.+)$/i);
+      if (kwMatch && kwMatch[1].trim().length >= 2) {
+        keywords = kwMatch[1].trim();
+      }
+    }
+  }
+
+  // 7. 가이드라인 체크항목 자동 감지
+  const guidelines: string[] = [];
+  if (/(?:사진\s*\d+장|이미지\s*\d+장|사진\s*필수)/i.test(cleaned)) guidelines.push('photos');
+  if (/(?:움짤|gif|동영상|영상\s*\d+개|클립)/i.test(cleaned)) guidelines.push('gif');
+  if (/(?:지도|플레이스|위치\s*첨부)/i.test(cleaned)) guidelines.push('map');
+  if (keywords || /(?:키워드|태그\s*필수)/i.test(cleaned)) guidelines.push('keywords');
+  if (/(?:배너|스폰서|공정위|협찬\s*표기|경제적\s*대가)/i.test(cleaned)) guidelines.push('sponsor');
+  if (/(?:영수증|클립\s*리뷰)/i.test(cleaned)) guidelines.push('receipt');
+
   return {
     title,
     platform,
     visitDate,
+    visitTime: visitTime || undefined,
     deadlineDate,
     benefitAmount,
     cashAmount,
+    campaignType,
+    suggestedStatus: explicitVisitDate ? 'scheduled' : 'pending',
+    location: location || undefined,
+    keywords: keywords || undefined,
+    guidelines: guidelines.length > 0 ? guidelines : undefined,
     confidence: title !== `${platform} 당첨 캠페인` ? 'high' : 'medium',
   };
 }
@@ -332,7 +495,10 @@ export function getSampleCampaignText(platform = 'all'): string {
 축하합니다! 신청하신 캠페인에 선정되셨습니다.
 ■ 캠페인명 : [성수/맛집] 성수동 화덕피자 & 파스타 2인 식사권
 ■ 제공내역 : 50,000원 자유 이용권 + 리뷰 포인트 10,000P
-■ 방문예약일 : 2026.10.28
+■ 방문예약일 : 2026.10.28 18:30
+■ 주소 : 성수동 연무장길 12
+■ 필수 키워드 : 성수동 맛집, 성수 화덕피자, 서울숲 데이트
+■ 가이드 : 사진 15장 이상, 움짤/동영상 1개, 네이버 지도 첨부, 스폰서 배너
 ■ 리뷰 마감일 : 2026.11.05 까지`;
     case '강남맛집':
       return `[강남맛집] 리뷰어 선정 안내
@@ -377,9 +543,162 @@ export function getSampleCampaignText(platform = 'all'): string {
 
 /**
  * PC 브라우저 즐겨찾기 바에 등록해 리뷰노트·강남맛집·디너의여왕·레뷰·포포몬 등
- * 모든 체험단 사이트에서 1클릭으로 당첨 내역을 Gifty 다이어리로 보내는 북마클릿 생성
+ * 모든 체험단 사이트에서 1클릭으로 당첨 내역을 Gifty 체험단 매니저로 보내는 북마클릿 생성
  */
 export function getQuickImportBookmarklet(siteOrigin = 'https://gifty.run'): string {
   const code = `(function(){var h=location.hostname.toLowerCase();var p='리뷰노트';if(h.indexOf('revu')>-1)p='레뷰';else if(h.indexOf('dinnerqueen')>-1)p='디너의여왕';else if(h.indexOf('popomon')>-1)p='포포몬';else if(h.indexOf('seoulouba')>-1)p='서울오빠';else if(h.indexOf('mrblog')>-1)p='미블';else if(h.indexOf('4blog')>-1)p='포블로그';else if(h.indexOf('gnm')>-1||h.indexOf('xn--9d0b90c26k95c')>-1||document.title.indexOf('강남맛집')>-1)p='강남맛집';var s=window.getSelection?window.getSelection().toString().trim():'';if(!s){var els=document.querySelectorAll('h1,h2,h3,h4,[class*="title"],[class*="campaign"],[class*="item"],[class*="subject"]');var arr=[];for(var i=0;i<Math.min(els.length,15);i++){var t=(els[i].innerText||'').trim();if(t.length>4&&t.length<120)arr.push(t);}s=arr.slice(0,5).join('\\n');}if(!s){s=document.title;}window.open('${siteOrigin}/experience-diary?autoImport='+encodeURIComponent('['+p+']\\n'+s),'_blank');})();`;
   return `javascript:${code}`;
+}
+
+/** 네이버 지도 검색 링크 생성 (주소 우선, 없으면 매장명에서 대괄호/불필요 단어 정리) */
+export function buildNaverMapUrl(title: string, location?: string): string {
+  const rawQuery = (location && location.trim()) || title.replace(/^\[[^\]]+\]\s*/, '').replace(/(?:2인|식사권|이용권|자유|세트|코스|체험단|제공).*/g, '').trim() || title;
+  return `https://map.naver.com/p/search/${encodeURIComponent(rawQuery)}`;
+}
+
+/** 구글 캘린더 원클릭 추가 URL 생성 */
+export function buildGoogleCalendarUrl(item: {
+  title: string;
+  platform?: string;
+  visitDate?: string;
+  visitTime?: string;
+  deadlineDate: string;
+  location?: string;
+  keywords?: string;
+  memo?: string;
+  benefitAmount?: number;
+  mode?: 'visit' | 'deadline';
+}): string {
+  const isVisit = item.mode === 'visit' && !!item.visitDate;
+  const targetDate = (isVisit ? item.visitDate! : item.deadlineDate).replace(/-/g, '');
+  let datesParam = '';
+
+  if (isVisit && item.visitTime && /^\d{2}:\d{2}$/.test(item.visitTime)) {
+    const [hh, mm] = item.visitTime.split(':').map(Number);
+    const endH = Math.min(23, hh + 2);
+    const startStr = `${targetDate}T${String(hh).padStart(2, '0')}${String(mm).padStart(2, '0')}00`;
+    const endStr = `${targetDate}T${String(endH).padStart(2, '0')}${String(mm).padStart(2, '0')}00`;
+    datesParam = `${startStr}/${endStr}`;
+  } else {
+    const base = new Date(`${isVisit ? item.visitDate : item.deadlineDate}T00:00:00`);
+    const nextDay = isNaN(base.getTime()) ? targetDate : toDateInputString(new Date(base.getTime() + 86400000)).replace(/-/g, '');
+    datesParam = `${targetDate}/${nextDay}`;
+  }
+
+  const prefix = isVisit ? '[체험단 방문]' : '[체험단 마감]';
+  const summary = `${prefix} ${item.title}${item.platform ? ` (${item.platform})` : ''}`;
+  const detailLines = [
+    item.platform ? `플랫폼: ${item.platform}` : '',
+    item.visitDate ? `방문/수령일: ${item.visitDate}${item.visitTime ? ` ${item.visitTime}` : ''}` : '',
+    `리뷰 마감일: ${item.deadlineDate}`,
+    item.benefitAmount ? `제공 혜택: ${item.benefitAmount.toLocaleString()}원` : '',
+    item.keywords ? `필수 키워드: ${item.keywords}` : '',
+    item.memo ? `메모: ${item.memo}` : '',
+    'Gifty 체험단 매니저에서 등록됨 (https://gifty.run/experience-diary)',
+  ].filter(Boolean);
+
+  const params = new URLSearchParams({
+    action: 'TEMPLATE',
+    text: summary,
+    dates: datesParam,
+    details: detailLines.join('\n'),
+    ...(item.location ? { location: item.location } : {}),
+  });
+
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}
+
+/** 스마트폰/PC 기본 캘린더용 .ics 파일 생성 및 다운로드 (방문 알림 + 마감 알림 포함) */
+export function downloadScheduleIcs(item: {
+  id: string;
+  title: string;
+  platform?: string;
+  visitDate?: string;
+  visitTime?: string;
+  deadlineDate: string;
+  location?: string;
+  keywords?: string;
+  memo?: string;
+}): void {
+  const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
+  const nowStamp = new Date().toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
+  const desc = [
+    item.platform ? `플랫폼: ${item.platform}` : '',
+    item.keywords ? `필수 키워드: ${item.keywords}` : '',
+    item.memo ? `메모: ${item.memo}` : '',
+    'Gifty 체험단 매니저 (https://gifty.run/experience-diary)',
+  ].filter(Boolean).join('\n');
+
+  const events: string[] = [];
+
+  if (item.visitDate) {
+    const vDate = item.visitDate.replace(/-/g, '');
+    let dtStart = `DTSTART;VALUE=DATE:${vDate}`;
+    let dtEnd = `DTEND;VALUE=DATE:${toDateInputString(new Date(new Date(`${item.visitDate}T00:00:00`).getTime() + 86400000)).replace(/-/g, '')}`;
+    if (item.visitTime && /^\d{2}:\d{2}$/.test(item.visitTime)) {
+      const [hh, mm] = item.visitTime.split(':').map(Number);
+      const endH = Math.min(23, hh + 2);
+      dtStart = `DTSTART:${vDate}T${String(hh).padStart(2, '0')}${String(mm).padStart(2, '0')}00`;
+      dtEnd = `DTEND:${vDate}T${String(endH).padStart(2, '0')}${String(mm).padStart(2, '0')}00`;
+    }
+    events.push(
+      [
+        'BEGIN:VEVENT',
+        `UID:gifty-visit-${item.id}@gifty.run`,
+        `DTSTAMP:${nowStamp}`,
+        dtStart,
+        dtEnd,
+        `SUMMARY:${esc(`[체험단 방문] ${item.title}`)}`,
+        `DESCRIPTION:${esc(desc)}`,
+        ...(item.location ? [`LOCATION:${esc(item.location)}`] : []),
+        'BEGIN:VALARM',
+        'TRIGGER:-PT2H',
+        'ACTION:DISPLAY',
+        `DESCRIPTION:${esc(`${item.title} 방문 2시간 전입니다!`)}`,
+        'END:VALARM',
+        'END:VEVENT',
+      ].join('\r\n')
+    );
+  }
+
+  if (item.deadlineDate) {
+    const dDate = item.deadlineDate.replace(/-/g, '');
+    const nextD = toDateInputString(new Date(new Date(`${item.deadlineDate}T00:00:00`).getTime() + 86400000)).replace(/-/g, '');
+    events.push(
+      [
+        'BEGIN:VEVENT',
+        `UID:gifty-deadline-${item.id}@gifty.run`,
+        `DTSTAMP:${nowStamp}`,
+        `DTSTART;VALUE=DATE:${dDate}`,
+        `DTEND;VALUE=DATE:${nextD}`,
+        `SUMMARY:${esc(`[체험단 마감] ${item.title}`)}`,
+        `DESCRIPTION:${esc(desc)}`,
+        'BEGIN:VALARM',
+        'TRIGGER:-P1D',
+        'ACTION:DISPLAY',
+        `DESCRIPTION:${esc(`${item.title} 리뷰 마감 하루 전입니다!`)}`,
+        'END:VALARM',
+        'END:VEVENT',
+      ].join('\r\n')
+    );
+  }
+
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Gifty//Experience Manager//KO',
+    'CALSCALE:GREGORIAN',
+    ...events,
+    'END:VCALENDAR',
+  ].join('\r\n');
+
+  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `gifty-schedule-${item.deadlineDate || 'event'}.ics`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
