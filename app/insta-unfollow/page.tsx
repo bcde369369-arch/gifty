@@ -32,6 +32,8 @@ import {
   Layers,
   SkipForward,
   CheckCheck,
+  Zap,
+  RotateCcw,
 } from 'lucide-react';
 import {
   InstaAccount,
@@ -49,8 +51,21 @@ import {
 
 type ResultTab = 'notFollowingBack' | 'pending' | 'fans' | 'whitelist';
 type SortMode = 'newest' | 'oldest' | 'alpha';
+type SmartFilter = 'all' | 'commercial' | 'old1y';
 
 const HOURLY_SAFE_LIMIT = 25;
+const ONE_YEAR_SEC = 365 * 86400;
+const COMMERCIAL_REGEX =
+  /(official|shop|store|cafe|event|mall|studio|brand|market|beauty|food|clinic|hotel|academy|agency|magazine|media|promo|corp|company|boutique|salon|bakery|coffee|kitchen|pub|bar|gym|fitness|pilates|pet|dental|hospital|_kr$|kr_|_co$)/i;
+
+function isCommercialAccount(username: string): boolean {
+  return COMMERCIAL_REGEX.test(username);
+}
+
+function isOlderThanOneYear(acc: InstaAccount): boolean {
+  if (!acc.timestamp) return false;
+  return Date.now() / 1000 - acc.timestamp >= ONE_YEAR_SEC;
+}
 
 export default function InstaUnfollowPage() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -64,6 +79,7 @@ export default function InstaUnfollowPage() {
   const [snapshotSavedMsg, setSnapshotSavedMsg] = useState('');
 
   const [activeTab, setActiveTab] = useState<ResultTab>('notFollowingBack');
+  const [smartFilter, setSmartFilter] = useState<SmartFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<SortMode>('newest');
   const [hideDone, setHideDone] = useState(false);
@@ -75,10 +91,12 @@ export default function InstaUnfollowPage() {
   const [showGuide, setShowGuide] = useState(true);
   const [copiedFeedback, setCopiedFeedback] = useState('');
 
-  // 🔥 연속 집중 정리 모드 & 💻 PC 5명 묶음 열기 상태
+  // 🔥 연속 집중 정리 모드 & 💻 PC 묶음 열기 상태
   const [isRelayOpen, setIsRelayOpen] = useState(false);
   const [relayIndex, setRelayIndex] = useState(0);
   const [relayOpenedCurrent, setRelayOpenedCurrent] = useState(false);
+  const [relayAutoAdvance, setRelayAutoAdvance] = useState(true);
+  const [lastAutoDoneUser, setLastAutoDoneUser] = useState<string | null>(null);
   const [recentBatchUsers, setRecentBatchUsers] = useState<string[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -173,6 +191,11 @@ export default function InstaUnfollowPage() {
     let list: InstaAccount[] = [];
     if (activeTab === 'notFollowingBack') {
       list = result.notFollowingBack.filter((a) => !wlSet.has(a.username.toLowerCase()));
+      if (smartFilter === 'commercial') {
+        list = list.filter((a) => isCommercialAccount(a.username));
+      } else if (smartFilter === 'old1y') {
+        list = list.filter((a) => isOlderThanOneYear(a));
+      }
     } else if (activeTab === 'pending') {
       list = result.pendingRequests;
     } else if (activeTab === 'fans') {
@@ -205,7 +228,17 @@ export default function InstaUnfollowPage() {
       if (sortBy === 'oldest') return (a.timestamp || 0) - (b.timestamp || 0);
       return (b.timestamp || 0) - (a.timestamp || 0);
     });
-  }, [result, activeTab, whitelist, doneList, hideDone, searchQuery, sortBy]);
+  }, [result, activeTab, smartFilter, whitelist, doneList, hideDone, searchQuery, sortBy]);
+
+  const smartCounts = useMemo(() => {
+    if (!result) return { commercial: 0, old1y: 0 };
+    const wlSet = new Set(whitelist);
+    const base = result.notFollowingBack.filter((a) => !wlSet.has(a.username.toLowerCase()));
+    return {
+      commercial: base.filter((a) => isCommercialAccount(a.username)).length,
+      old1y: base.filter((a) => isOlderThanOneYear(a)).length,
+    };
+  }, [result, whitelist]);
 
   const unfollowCandidateCount = useMemo(() => {
     if (!result) return 0;
@@ -228,21 +261,49 @@ export default function InstaUnfollowPage() {
     if (undoneCandidates.length === 0) return;
     setRelayIndex(0);
     setRelayOpenedCurrent(false);
+    setLastAutoDoneUser(null);
     setIsRelayOpen(true);
   };
 
   const handleRelayComplete = () => {
     if (!activeRelayAccount) return;
-    toggleDone(activeRelayAccount.username);
+    const uname = activeRelayAccount.username;
+    toggleDone(uname);
+    setLastAutoDoneUser(uname);
     setRelayOpenedCurrent(false);
     if (relayIndex >= undoneCandidates.length - 1) {
       setRelayIndex(Math.max(0, undoneCandidates.length - 2));
     }
   };
 
+  const handleRelayOpenProfile = (viaKeyboard = false) => {
+    if (!activeRelayAccount) return;
+    if (viaKeyboard) {
+      window.open(activeRelayAccount.href, '_blank', 'noopener,noreferrer');
+    }
+    if (relayAutoAdvance) {
+      handleRelayComplete();
+    } else {
+      setRelayOpenedCurrent(true);
+    }
+  };
+
+  const handleUndoLastAutoDone = () => {
+    if (!lastAutoDoneUser) return;
+    const key = lastAutoDoneUser.toLowerCase();
+    if (doneList.includes(key)) {
+      const next = doneList.filter((u) => u !== key);
+      setDoneList(next);
+      saveStringSet('done', next);
+    }
+    setLastAutoDoneUser(null);
+    setRelayOpenedCurrent(false);
+  };
+
   const handleRelayWhitelist = () => {
     if (!activeRelayAccount) return;
     toggleWhitelist(activeRelayAccount.username);
+    setLastAutoDoneUser(null);
     setRelayOpenedCurrent(false);
     if (relayIndex >= undoneCandidates.length - 1) {
       setRelayIndex(Math.max(0, undoneCandidates.length - 2));
@@ -255,8 +316,36 @@ export default function InstaUnfollowPage() {
     setRelayIndex((prev) => (prev + 1) % undoneCandidates.length);
   };
 
-  const handleBatchOpenFive = () => {
-    const batch = undoneCandidates.slice(0, 5);
+  // PC 연속 정리 모드 키보드 단축키 (Space/Enter: 열기, →: 완료, S: 유지, ↓/N: 건너뛰기, Esc: 닫기)
+  useEffect(() => {
+    if (!isRelayOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setIsRelayOpen(false);
+      } else if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault();
+        handleRelayOpenProfile(true);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleRelayComplete();
+      } else if (e.key === 's' || e.key === 'S') {
+        e.preventDefault();
+        handleRelayWhitelist();
+      } else if (e.key === 'ArrowDown' || e.key === 'n' || e.key === 'N') {
+        e.preventDefault();
+        handleRelaySkip();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  const handleBatchOpen = (count: number) => {
+    const batch = undoneCandidates.slice(0, count);
     if (batch.length === 0) return;
     batch.forEach((acc) => {
       window.open(acc.href, '_blank', 'noopener,noreferrer');
@@ -696,16 +785,57 @@ export default function InstaUnfollowPage() {
                 </button>
               </div>
 
-              {/* 초고속 안전 정리 액션 바 (연속 정리 모드 + PC 5명 묶음 열기) */}
+              {/* 스마트 빠른 필터 칩 (고민 0초짜리 계정부터 빠르게 정리) */}
+              {activeTab === 'notFollowingBack' && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-extrabold">
+                  <button
+                    type="button"
+                    onClick={() => setSmartFilter('all')}
+                    className={`px-2.5 py-1 rounded-full border transition ${
+                      smartFilter === 'all'
+                        ? 'bg-slate-800 text-white border-slate-800'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    전체 ({unfollowCandidateCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSmartFilter(smartFilter === 'commercial' ? 'all' : 'commercial')
+                    }
+                    className={`px-2.5 py-1 rounded-full border transition ${
+                      smartFilter === 'commercial'
+                        ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
+                        : 'bg-rose-50/70 text-rose-700 border-rose-200 hover:bg-rose-100/70'
+                    }`}
+                  >
+                    🏪 홍보·공식·샵 ({smartCounts.commercial})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSmartFilter(smartFilter === 'old1y' ? 'all' : 'old1y')}
+                    className={`px-2.5 py-1 rounded-full border transition ${
+                      smartFilter === 'old1y'
+                        ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
+                        : 'bg-amber-50/70 text-amber-800 border-amber-200 hover:bg-amber-100/70'
+                    }`}
+                  >
+                    🕰️ 1년 이상 오래됨 ({smartCounts.old1y})
+                  </button>
+                </div>
+              )}
+
+              {/* 초고속 안전 정리 액션 바 (연속 정리 모드 + PC 5명/10명 묶음 열기) */}
               {(activeTab === 'notFollowingBack' || activeTab === 'pending') &&
                 undoneCandidates.length > 0 && (
                   <div className="p-3 rounded-2xl bg-gradient-to-r from-rose-50 via-pink-50 to-amber-50 border border-rose-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                     <div className="min-w-0">
                       <p className="text-xs sm:text-sm font-black text-slate-800">
-                        ⚡ 계정 정지 없이 빠르게 정리하기 ({undoneCandidates.length}명 남음)
+                        ⚡ 계정 정지 없이 초고속 정리 ({undoneCandidates.length}명 남음)
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        자동 매크로 대신 1명씩 카드 넘기기 또는 PC 5명 탭 열기로 안전하게 정리하세요.
+                        원탭 자동 넘김(클릭 절반) 또는 PC 묶음 열기로 안전하고 빠르게 정리하세요.
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -718,11 +848,19 @@ export default function InstaUnfollowPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={handleBatchOpenFive}
-                        className="hidden sm:inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-extrabold shadow-2xs transition active:scale-95 whitespace-nowrap"
+                        onClick={() => handleBatchOpen(5)}
+                        className="hidden sm:inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-extrabold shadow-2xs transition active:scale-95 whitespace-nowrap"
                         title="위에서부터 5명의 인스타 프로필을 한꺼번에 새 탭으로 엽니다"
                       >
-                        <Layers size={14} className="text-indigo-600" /> PC 5명 한꺼번에 열기
+                        <Layers size={13} className="text-indigo-600" /> PC 5명 열기
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleBatchOpen(10)}
+                        className="hidden sm:inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-2xs transition active:scale-95 whitespace-nowrap"
+                        title="위에서부터 10명의 인스타 프로필을 한꺼번에 새 탭으로 엽니다"
+                      >
+                        <Zap size={13} /> 10명 열기
                       </button>
                     </div>
                   </div>
@@ -1016,6 +1154,47 @@ export default function InstaUnfollowPage() {
               </div>
             </div>
 
+            {/* ⚡ 원탭 자동 넘김 토글 */}
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50/80 border border-amber-200/80">
+              <div className="min-w-0">
+                <p className="text-xs font-black text-amber-950 flex items-center gap-1">
+                  <Zap size={13} className="text-amber-500" /> 원탭 자동 넘김 {relayAutoAdvance ? 'ON' : 'OFF'}
+                </p>
+                <p className="text-[10px] text-amber-800 font-semibold">
+                  {relayAutoAdvance
+                    ? '열기 누르면 자동 완료 + 다음 사람 바로 대기! (클릭 절반)'
+                    : '열고 돌아온 뒤 직접 [완료 · 다음]을 누르는 수동 모드'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRelayAutoAdvance((v) => !v)}
+                className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+                  relayAutoAdvance ? 'bg-amber-500' : 'bg-slate-300'
+                }`}
+                aria-label="원탭 자동 넘김 전환"
+              >
+                <span
+                  className={`block w-5 h-5 rounded-full bg-white shadow-sm transform transition-transform ${
+                    relayAutoAdvance ? 'translate-x-5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {lastAutoDoneUser && (
+              <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-slate-100 text-[11px] font-bold text-slate-600">
+                <span className="truncate">✅ @{lastAutoDoneUser} 완료 처리됨</span>
+                <button
+                  type="button"
+                  onClick={handleUndoLastAutoDone}
+                  className="inline-flex items-center gap-1 text-indigo-600 hover:underline shrink-0 font-extrabold"
+                >
+                  <RotateCcw size={11} /> 되돌리기
+                </button>
+              </div>
+            )}
+
             {!activeRelayAccount ? (
               <div className="py-10 text-center space-y-3">
                 <div className="text-4xl">🎉</div>
@@ -1032,7 +1211,7 @@ export default function InstaUnfollowPage() {
                 </button>
               </div>
             ) : (
-              <div className="space-y-4">
+              <div className="space-y-3.5">
                 {/* 현재 계정 카드 */}
                 <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200/80 text-center space-y-1.5">
                   <span className="inline-block text-[11px] font-bold text-slate-400">
@@ -1041,11 +1220,18 @@ export default function InstaUnfollowPage() {
                   <h3 className="text-xl sm:text-2xl font-black text-slate-900 break-all">
                     @{activeRelayAccount.username}
                   </h3>
-                  {activeRelayAccount.dateLabel && (
-                    <p className="text-xs font-semibold text-slate-500">
-                      팔로우한 날짜: {activeRelayAccount.dateLabel}
-                    </p>
-                  )}
+                  <div className="flex items-center justify-center gap-1.5 flex-wrap pt-0.5">
+                    {activeRelayAccount.dateLabel && (
+                      <span className="text-xs font-semibold text-slate-500">
+                        팔로우: {activeRelayAccount.dateLabel}
+                      </span>
+                    )}
+                    {isCommercialAccount(activeRelayAccount.username) && (
+                      <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-extrabold">
+                        🏪 홍보·상업 추정
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {isHourlyWarning && (
@@ -1059,14 +1245,18 @@ export default function InstaUnfollowPage() {
                   href={activeRelayAccount.href}
                   target="_blank"
                   rel="noreferrer"
-                  onClick={() => setRelayOpenedCurrent(true)}
+                  onClick={() => handleRelayOpenProfile(false)}
                   className={`w-full py-3.5 px-4 rounded-2xl font-black text-sm flex items-center justify-center gap-2 transition active:scale-[0.98] shadow-sm ${
-                    relayOpenedCurrent
+                    !relayAutoAdvance && relayOpenedCurrent
                       ? 'bg-pink-50 text-pink-700 border border-pink-200'
                       : 'bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-700 hover:to-pink-700 text-white'
                   }`}
                 >
-                  <span>1. 인스타 프로필 열기 (직접 언팔)</span>
+                  <span>
+                    {relayAutoAdvance
+                      ? '⚡ 인스타 열기 (자동 완료 · 다음 대기)'
+                      : '1. 인스타 프로필 열기 (직접 언팔)'}
+                  </span>
                   <ExternalLink size={16} />
                 </a>
 
@@ -1076,12 +1266,12 @@ export default function InstaUnfollowPage() {
                     type="button"
                     onClick={handleRelayComplete}
                     className={`py-3 px-3 rounded-2xl text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 transition active:scale-95 ${
-                      relayOpenedCurrent
+                      !relayAutoAdvance && relayOpenedCurrent
                         ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-md ring-2 ring-emerald-200'
                         : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
                     }`}
                   >
-                    <CheckCircle2 size={16} /> 2. 완료 · 다음 →
+                    <CheckCircle2 size={16} /> {relayAutoAdvance ? '완료만 체크 →' : '2. 완료 · 다음 →'}
                   </button>
 
                   <button
@@ -1097,11 +1287,20 @@ export default function InstaUnfollowPage() {
                   <button
                     type="button"
                     onClick={handleRelaySkip}
-                    className="w-full py-2 text-xs font-bold text-slate-400 hover:text-slate-600 flex items-center justify-center gap-1"
+                    className="w-full py-1.5 text-xs font-bold text-slate-400 hover:text-slate-600 flex items-center justify-center gap-1"
                   >
                     <SkipForward size={13} /> 일단 건너뛰기
                   </button>
                 )}
+
+                {/* PC 키보드 단축키 안내 */}
+                <div className="hidden sm:flex items-center justify-center gap-2 pt-2 border-t border-slate-100 text-[10px] font-bold text-slate-400">
+                  <span>⌨️ 단축키:</span>
+                  <span><kbd className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">Space</kbd> 열기</span>
+                  <span><kbd className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">→</kbd> 완료</span>
+                  <span><kbd className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">S</kbd> 유지</span>
+                  <span><kbd className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">↓</kbd> 건너뛰기</span>
+                </div>
               </div>
             )}
           </div>
