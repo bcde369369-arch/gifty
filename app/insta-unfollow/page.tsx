@@ -28,6 +28,10 @@ import {
   HelpCircle,
   BookmarkCheck,
   Trash2,
+  Flame,
+  Layers,
+  SkipForward,
+  CheckCheck,
 } from 'lucide-react';
 import {
   InstaAccount,
@@ -70,6 +74,12 @@ export default function InstaUnfollowPage() {
 
   const [showGuide, setShowGuide] = useState(true);
   const [copiedFeedback, setCopiedFeedback] = useState('');
+
+  // 🔥 연속 집중 정리 모드 & 💻 PC 5명 묶음 열기 상태
+  const [isRelayOpen, setIsRelayOpen] = useState(false);
+  const [relayIndex, setRelayIndex] = useState(0);
+  const [relayOpenedCurrent, setRelayOpenedCurrent] = useState(false);
+  const [recentBatchUsers, setRecentBatchUsers] = useState<string[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -202,6 +212,71 @@ export default function InstaUnfollowPage() {
     const wlSet = new Set(whitelist);
     return result.notFollowingBack.filter((a) => !wlSet.has(a.username.toLowerCase())).length;
   }, [result, whitelist]);
+
+  // 현재 탭에서 아직 정리 완료되지 않은 계정 목록 (연속 정리 & 5명 묶음 열기 대상)
+  const undoneCandidates = useMemo(() => {
+    const doneSet = new Set(doneList);
+    return currentList.filter((a) => !doneSet.has(a.username.toLowerCase()));
+  }, [currentList, doneList]);
+
+  const activeRelayAccount =
+    undoneCandidates.length > 0
+      ? undoneCandidates[Math.min(relayIndex, undoneCandidates.length - 1)]
+      : null;
+
+  const handleOpenRelayMode = () => {
+    if (undoneCandidates.length === 0) return;
+    setRelayIndex(0);
+    setRelayOpenedCurrent(false);
+    setIsRelayOpen(true);
+  };
+
+  const handleRelayComplete = () => {
+    if (!activeRelayAccount) return;
+    toggleDone(activeRelayAccount.username);
+    setRelayOpenedCurrent(false);
+    if (relayIndex >= undoneCandidates.length - 1) {
+      setRelayIndex(Math.max(0, undoneCandidates.length - 2));
+    }
+  };
+
+  const handleRelayWhitelist = () => {
+    if (!activeRelayAccount) return;
+    toggleWhitelist(activeRelayAccount.username);
+    setRelayOpenedCurrent(false);
+    if (relayIndex >= undoneCandidates.length - 1) {
+      setRelayIndex(Math.max(0, undoneCandidates.length - 2));
+    }
+  };
+
+  const handleRelaySkip = () => {
+    if (undoneCandidates.length <= 1) return;
+    setRelayOpenedCurrent(false);
+    setRelayIndex((prev) => (prev + 1) % undoneCandidates.length);
+  };
+
+  const handleBatchOpenFive = () => {
+    const batch = undoneCandidates.slice(0, 5);
+    if (batch.length === 0) return;
+    batch.forEach((acc) => {
+      window.open(acc.href, '_blank', 'noopener,noreferrer');
+    });
+    setRecentBatchUsers(batch.map((a) => a.username.toLowerCase()));
+  };
+
+  const handleMarkBatchDone = () => {
+    if (recentBatchUsers.length === 0) return;
+    const nextDone = Array.from(new Set([...doneList, ...recentBatchUsers]));
+    setDoneList(nextDone);
+    saveStringSet('done', nextDone);
+
+    let updatedHourly = loadRecentHourlyCount();
+    recentBatchUsers.forEach(() => {
+      updatedHourly = recordHourlyUnfollowAction();
+    });
+    setHourlyActions(updatedHourly);
+    setRecentBatchUsers([]);
+  };
 
   const mutualRate = useMemo(() => {
     if (!result || result.following.length === 0) return 0;
@@ -569,7 +644,7 @@ export default function InstaUnfollowPage() {
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <span>💔 맞팔 X</span>
+                  <span>💔 나만 팔로우</span>
                   <span className="px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px]">
                     {unfollowCandidateCount}
                   </span>
@@ -620,6 +695,69 @@ export default function InstaUnfollowPage() {
                   </span>
                 </button>
               </div>
+
+              {/* 초고속 안전 정리 액션 바 (연속 정리 모드 + PC 5명 묶음 열기) */}
+              {(activeTab === 'notFollowingBack' || activeTab === 'pending') &&
+                undoneCandidates.length > 0 && (
+                  <div className="p-3 rounded-2xl bg-gradient-to-r from-rose-50 via-pink-50 to-amber-50 border border-rose-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-black text-slate-800">
+                        ⚡ 계정 정지 없이 빠르게 정리하기 ({undoneCandidates.length}명 남음)
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        자동 매크로 대신 1명씩 카드 넘기기 또는 PC 5명 탭 열기로 안전하게 정리하세요.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleOpenRelayMode}
+                        className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-700 hover:to-pink-700 text-white text-xs font-extrabold shadow-sm transition active:scale-95 whitespace-nowrap"
+                      >
+                        <Flame size={14} /> 연속 정리 시작
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleBatchOpenFive}
+                        className="hidden sm:inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-extrabold shadow-2xs transition active:scale-95 whitespace-nowrap"
+                        title="위에서부터 5명의 인스타 프로필을 한꺼번에 새 탭으로 엽니다"
+                      >
+                        <Layers size={14} className="text-indigo-600" /> PC 5명 한꺼번에 열기
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+              {recentBatchUsers.length > 0 && (
+                <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                  <div className="text-indigo-900 font-bold">
+                    <span>
+                      💻 방금 <strong>{recentBatchUsers.length}명</strong>의 프로필 탭을 열었습니다!
+                      언팔 후 <code className="px-1 py-0.5 rounded bg-white border border-indigo-200">Ctrl+W</code>로 탭을 닫고 완료 체크하세요.
+                    </span>
+                    <span className="block text-[11px] text-indigo-600 font-semibold mt-0.5">
+                      ※ 탭이 1개만 열렸다면 브라우저 주소창 오른쪽 [팝업 차단 해제]를 눌러주세요.
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleMarkBatchDone}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold transition active:scale-95"
+                    >
+                      <CheckCheck size={14} /> 방금 연 {recentBatchUsers.length}명 완료 체크
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRecentBatchUsers([])}
+                      className="p-1.5 text-indigo-400 hover:text-indigo-700"
+                      aria-label="닫기"
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* 검색 · 정렬 · 액션 바 */}
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
@@ -827,6 +965,148 @@ export default function InstaUnfollowPage() {
           </div>
         </section>
       </div>
+
+      {/* 🔥 연속 집중 정리 모드 모달 (모바일/PC 원탭 릴레이) */}
+      {isRelayOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-200"
+          onClick={() => setIsRelayOpen(false)}
+        >
+          <div
+            className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* 모달 헤더 */}
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-100 text-rose-700 text-xs font-black">
+                  <Flame size={13} /> 연속 정리 모드
+                </span>
+                <span className="text-xs font-extrabold text-slate-500">
+                  {undoneCandidates.length}명 남음
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsRelayOpen(false)}
+                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-500"
+                aria-label="닫기"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* 1시간 안전 카운터 */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] font-extrabold">
+                <span className={isHourlyWarning ? 'text-rose-600' : 'text-slate-600'}>
+                  1시간 안전 정리: {hourlyCount} / {HOURLY_SAFE_LIMIT}명
+                </span>
+                <span className="text-slate-400">
+                  {isHourlyWarning ? '⚠️ 잠시 쉬었다 하길 권장!' : '계정 보호 안전 구간'}
+                </span>
+              </div>
+              <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    isHourlyWarning ? 'bg-rose-500' : 'bg-emerald-500'
+                  }`}
+                  style={{ width: `${hourlyRatio}%` }}
+                />
+              </div>
+            </div>
+
+            {!activeRelayAccount ? (
+              <div className="py-10 text-center space-y-3">
+                <div className="text-4xl">🎉</div>
+                <h3 className="text-lg font-black text-slate-900">모든 계정을 정리했습니다!</h3>
+                <p className="text-xs text-slate-500">
+                  남아 있는 미맞팔 정리 대상이 없습니다. 수고하셨어요!
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setIsRelayOpen(false)}
+                  className="px-5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-extrabold"
+                >
+                  목록으로 돌아가기
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {/* 현재 계정 카드 */}
+                <div className="p-5 rounded-2xl bg-slate-50 border border-slate-200/80 text-center space-y-1.5">
+                  <span className="inline-block text-[11px] font-bold text-slate-400">
+                    {Math.min(relayIndex + 1, undoneCandidates.length)} / {undoneCandidates.length}번째 계정
+                  </span>
+                  <h3 className="text-xl sm:text-2xl font-black text-slate-900 break-all">
+                    @{activeRelayAccount.username}
+                  </h3>
+                  {activeRelayAccount.dateLabel && (
+                    <p className="text-xs font-semibold text-slate-500">
+                      팔로우한 날짜: {activeRelayAccount.dateLabel}
+                    </p>
+                  )}
+                </div>
+
+                {isHourlyWarning && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold leading-relaxed">
+                    ⚠️ 최근 1시간 동안 {hourlyCount}명을 정리했습니다. 인스타 일시 차단 방지를 위해 30분~1시간 쉬었다 이어서 정리하는 것을 권장합니다!
+                  </div>
+                )}
+
+                {/* STEP 1: 인스타 프로필 열기 */}
+                <a
+                  href={activeRelayAccount.href}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={() => setRelayOpenedCurrent(true)}
+                  className={`w-full py-3.5 px-4 rounded-2xl font-black text-sm flex items-center justify-center gap-2 transition active:scale-[0.98] shadow-sm ${
+                    relayOpenedCurrent
+                      ? 'bg-pink-50 text-pink-700 border border-pink-200'
+                      : 'bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-700 hover:to-pink-700 text-white'
+                  }`}
+                >
+                  <span>1. 인스타 프로필 열기 (직접 언팔)</span>
+                  <ExternalLink size={16} />
+                </a>
+
+                {/* STEP 2: 완료 / 유지 / 건너뛰기 */}
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={handleRelayComplete}
+                    className={`py-3 px-3 rounded-2xl text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 transition active:scale-95 ${
+                      relayOpenedCurrent
+                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-md ring-2 ring-emerald-200'
+                        : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
+                    }`}
+                  >
+                    <CheckCircle2 size={16} /> 2. 완료 · 다음 →
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleRelayWhitelist}
+                    className="py-3 px-3 rounded-2xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 transition active:scale-95"
+                  >
+                    <Star size={15} /> ⭐ 유지 · 다음
+                  </button>
+                </div>
+
+                {undoneCandidates.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={handleRelaySkip}
+                    className="w-full py-2 text-xs font-bold text-slate-400 hover:text-slate-600 flex items-center justify-center gap-1"
+                  >
+                    <SkipForward size={13} /> 일단 건너뛰기
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </main>
   );
 }
