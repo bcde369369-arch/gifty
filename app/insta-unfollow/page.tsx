@@ -391,9 +391,13 @@ export default function InstaUnfollowPage() {
                   <div className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-pink-600 text-white font-black text-[11px] mb-2">
                     1
                   </div>
-                  <h3 className="font-extrabold text-slate-800 mb-1">계정 센터 → 내 정보 다운로드</h3>
+                  <h3 className="font-extrabold text-slate-800 mb-1">맨 위 &apos;Meta 계정 센터&apos;로 이동</h3>
                   <p className="text-slate-600 leading-relaxed">
-                    인스타 앱 <strong>프로필 → 우측 상단 ≡ → 계정 센터 → 내 정보 및 권한 → 내 정보 다운로드(또는 내보내기)</strong> 클릭
+                    인스타 앱 <strong>프로필 → 우측 상단 ≡ → 제일 위 [Meta 계정 센터] → 내 정보 및 권한 → 내 정보 내보내기(다운로드) → 내보내기 만들기 → 기기로 내보내기</strong>
+                    <br />
+                    <span className="text-[11px] text-rose-600 font-bold">
+                      ⚠️ 아래쪽 &apos;계정 상태&apos;가 아니라 맨 위 &apos;계정 센터&apos;예요!
+                    </span>
                   </p>
                 </div>
 
@@ -403,8 +407,8 @@ export default function InstaUnfollowPage() {
                   </div>
                   <h3 className="font-extrabold text-pink-900 mb-1">딱 2가지만 체크하세요!</h3>
                   <p className="text-slate-700 leading-relaxed">
-                    ① 일부 정보에서 <strong>[팔로워 및 팔로잉]</strong>만 체크
-                    <br />② 기간은 반드시 <strong>[전체 기간]</strong> 선택!
+                    ① <strong>정보 맞춤 설정</strong>에서 <strong>[팔로워 및 팔로잉]</strong> 1개만 체크 (나머지 해제)
+                    <br />② 기간은 반드시 <strong>[전체 기간]</strong> 선택 후 <strong>내보내기 시작</strong>!
                     <br />
                     <span className="text-[11px] text-pink-700 font-bold">
                       (형식은 JSON 추천, HTML로 받아도 자동 인식돼요)
