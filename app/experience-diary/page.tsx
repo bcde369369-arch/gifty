@@ -1464,6 +1464,7 @@ export default function ExperienceDiary() {
             <a href="/neighbor" className="hover:text-emerald-700 transition-colors text-emerald-600 font-extrabold flex items-center gap-1">이웃 소통 지표 📊</a>
             <a href="/community" className="hover:text-indigo-600 transition-colors text-slate-600 flex items-center gap-1">커뮤니티 💬</a>
             <a href="/experience-diary" className="hover:text-indigo-600 transition-colors text-blue-600 font-extrabold">체험단 매니저 📋</a>
+            <a href="/insta-unfollow" className="hover:text-rose-700 transition-colors text-rose-600 font-extrabold">인스타 언팔 💔</a>
             <a href="/sticker" className="hover:text-pink-700 transition-colors text-pink-600 font-extrabold">블로그 스티커 🎨</a>
             <a href="/remove-bg" className="hover:text-indigo-600 transition-colors text-purple-600 font-extrabold">이미지 스튜디오 🎨</a>
           </div>
@@ -1514,6 +1515,7 @@ export default function ExperienceDiary() {
             <a href="/neighbor" className="text-emerald-600 hover:bg-emerald-50 p-3 rounded-xl font-black">이웃 소통 지표 📊</a>
             <a href="/community" className="text-slate-700 hover:bg-slate-50 p-3 rounded-xl">커뮤니티 💬</a>
             <a href="/experience-diary" className="text-blue-600 bg-blue-50 p-3 rounded-xl font-black">체험단 매니저 📋</a>
+            <a href="/insta-unfollow" className="text-rose-600 hover:bg-rose-50 p-3 rounded-xl font-black">인스타 언팔 확인기 💔</a>
             <a href="/sticker" className="text-pink-600 hover:bg-pink-50 p-3 rounded-xl">블로그 스티커 🎨</a>
             <a href="/remove-bg" className="text-purple-600 hover:bg-purple-50 p-3 rounded-xl font-black">이미지 스튜디오 🎨</a>
           </div>

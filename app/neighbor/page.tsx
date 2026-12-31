@@ -1456,6 +1456,9 @@ export default function NeighborAnalyticsPage() {
             <Link href="/experience-diary" className="text-blue-600 font-bold hover:text-blue-700 transition-colors">
               체험단 매니저 📋
             </Link>
+            <Link href="/insta-unfollow" className="text-rose-600 font-extrabold hover:text-rose-700 transition-colors">
+              인스타 언팔 💔
+            </Link>
             <Link href="/community" className="hover:text-indigo-600 transition-colors">
               커뮤니티 💬
             </Link>
@@ -1482,6 +1485,7 @@ export default function NeighborAnalyticsPage() {
             </Link>
             <Link href="/sticker" className="py-2 text-pink-600">블로그 스티커 🎨</Link>
             <Link href="/experience-diary" className="py-2 text-blue-600">체험단 매니저 📋</Link>
+            <Link href="/insta-unfollow" className="py-2 text-rose-600 font-extrabold">인스타 언팔 확인기 💔</Link>
             <Link href="/community" className="py-2 text-slate-700">커뮤니티 💬</Link>
             <Link href="/remove-bg" className="py-2 text-purple-600 font-black">이미지 스튜디오 🎨</Link>
           </div>
@@ -1503,8 +1507,8 @@ export default function NeighborAnalyticsPage() {
           <Link href="/experience-diary" className="flex items-center justify-center gap-1 py-2 px-1.5 bg-blue-50 text-blue-700 font-bold text-[12px] rounded-xl border border-blue-200/60 shadow-sm active:scale-95 transition-transform">
             📓 체험단
           </Link>
-          <Link href="/community" className="flex items-center justify-center gap-1 py-2 px-1.5 bg-slate-100 text-slate-700 font-bold text-[12px] rounded-xl border border-slate-200 shadow-sm active:scale-95 transition-transform">
-            💬 커뮤니티
+          <Link href="/insta-unfollow" className="flex items-center justify-center gap-1 py-2 px-1.5 bg-rose-50 text-rose-700 font-extrabold text-[12px] rounded-xl border border-rose-300 shadow-sm active:scale-95 transition-transform">
+            💔 인스타 언팔
           </Link>
           <Link href="/remove-bg" className="flex items-center justify-center gap-1 py-2 px-1.5 bg-purple-50 text-purple-700 font-bold text-[12px] rounded-xl border border-purple-200/60 shadow-sm active:scale-95 transition-transform">
             🎨 이미지스튜디오

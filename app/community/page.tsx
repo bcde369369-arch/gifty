@@ -533,6 +533,7 @@ export default function CommunityPage() {
             <Link href="/blog-lab" className="hover:text-indigo-600 transition-colors text-slate-600 flex items-center gap-1">연구소(SEO) 🔬</Link>
             <Link href="/remove-bg" className="hover:text-indigo-600 transition-colors text-purple-600 font-extrabold">이미지 스튜디오 🎨</Link>
             <Link href="/neighbor" className="hover:text-emerald-700 transition-colors text-emerald-600 font-extrabold flex items-center gap-1">이웃 소통 지표 📊</Link>
+            <Link href="/insta-unfollow" className="hover:text-rose-700 transition-colors text-rose-600 font-extrabold flex items-center gap-1">인스타 언팔 💔</Link>
             <Link href="/about" className="hover:text-indigo-600 transition-colors text-slate-600">서비스 소개</Link>
             <Link href="/community" className="text-indigo-600 font-extrabold flex items-center gap-1">
               커뮤니티 💬 <span className="w-1.5 h-1.5 rounded-full bg-indigo-600"></span>
@@ -557,6 +558,7 @@ export default function CommunityPage() {
             <Link href="/neighbor" className="text-emerald-600 hover:bg-emerald-50 p-3 rounded-xl font-black">이웃 소통 지표 📊</Link>
             <Link href="/community" className="text-indigo-600 bg-indigo-50 p-3 rounded-xl">커뮤니티 💬</Link>
             <Link href="/experience-diary" className="text-blue-600 hover:bg-blue-50 p-3 rounded-xl">체험단 매니저 📋</Link>
+            <Link href="/insta-unfollow" className="text-rose-600 hover:bg-rose-50 p-3 rounded-xl font-black">인스타 언팔 확인기 💔</Link>
             <Link href="/sticker" className="text-pink-600 hover:bg-pink-50 p-3 rounded-xl">블로그 스티커 🎨</Link>
           </div>
         )}
